@@ -310,7 +310,7 @@
       mainBox.append(row);
     };
 
-    addSliderRow('Line Darkness Threshold', 'lineThreshold', 0, 255, 1, s.lineThreshold ?? 200);
+    addSliderRow('Line Darkness Threshold', 'lineThreshold', 0, 255, 1, s.lineThreshold ?? 70);
     addToggleRow('Ignore White Regions', 'ignoreWhiteRegions', s.ignoreWhiteRegions);
     addToggleRow('No Line Mode', 'noLineMode', s.noLineMode);
     addToggleRow('Black Background / White Line', 'blackBackgroundWhiteLineMode', s.blackBackgroundWhiteLineMode);

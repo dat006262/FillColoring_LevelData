@@ -39,7 +39,7 @@ _LOC_INSIDE = 2
 
 @dataclass
 class LevelCreatorSettings:
-    line_threshold: int = 200
+    line_threshold: int = 70
     ignore_white_regions: bool = False
     no_line_mode: bool = False
     black_bg_white_line: bool = False
@@ -51,7 +51,7 @@ class LevelCreatorSettings:
     def from_dict(cls, data: dict[str, Any] | None) -> 'LevelCreatorSettings':
         d = data or {}
         return cls(
-            line_threshold=max(0, min(255, int(d.get('lineThreshold', 200) if d.get('lineThreshold') is not None else 200))),
+            line_threshold=max(0, min(255, int(d.get('lineThreshold', 70) if d.get('lineThreshold') is not None else 70))),
             ignore_white_regions=bool(d.get('ignoreWhiteRegions', False)),
             no_line_mode=bool(d.get('noLineMode', False)),
             black_bg_white_line=bool(d.get('blackBackgroundWhiteLineMode', False)),
@@ -161,15 +161,22 @@ def _mark_cells(start_x: int, start_y: int, rw: int, rh: int,
 
 
 def _get_corners(rw: int, rh: int, contains: bytearray, loc: bytearray, inside_idx: list[int],
-                 area_index: int) -> tuple[list[bytearray], tuple[int, int]] | tuple[None, None]:
+                 area_index: int,
+                 hole_bbox: tuple[int, int, int, int] | None = None) -> tuple[list[bytearray], tuple[int, int]] | tuple[None, None]:
     found_start = False
     start = (0, 0)
     corners = [bytearray(rh + 1) for _ in range(rw + 1)]
 
-    x_start = 0 if area_index == -1 else 1
-    y_start = 0 if area_index == -1 else 1
-    x_end = rw + 1 if area_index == -1 else rw
-    y_end = rh + 1 if area_index == -1 else rh
+    if area_index == -1 or hole_bbox is None:
+        x_start = 0 if area_index == -1 else 1
+        y_start = 0 if area_index == -1 else 1
+        x_end = rw + 1 if area_index == -1 else rw
+        y_end = rh + 1 if area_index == -1 else rh
+    else:
+        x_start = max(1, hole_bbox[0])
+        y_start = max(1, hole_bbox[1])
+        x_end = min(rw, hole_bbox[2] + 2)
+        y_end = min(rh, hole_bbox[3] + 2)
 
     for x in range(x_start, x_end):
         col = corners[x]
@@ -288,13 +295,14 @@ def _get_points(corners: list[bytearray], start: tuple[int, int], is_inside: boo
 
 def _remove_close_points(points: list[tuple[float, float]], threshold: float = 1.0) -> None:
     i = 0
-    while i < len(points) and len(points) > 3:
+    t2 = threshold * threshold
+    while i < len(points) and len(points) > 1:
         v1 = points[i]
         nxt = (i + 1) % len(points)
         v2 = points[nxt]
         dx = v2[0] - v1[0]
         dy = v2[1] - v1[1]
-        if dx * dx + dy * dy <= threshold * threshold:
+        if dx * dx + dy * dy <= t2:
             points[i] = ((v1[0] + v2[0]) * 0.5, (v1[1] + v2[1]) * 0.5)
             points.pop(nxt)
         i += 1
@@ -340,8 +348,9 @@ def _lines_intersect_pt(l1a: tuple[float, float], l1b: tuple[float, float],
 
     a = (l2bx_l2ax * l1ay_l2ay - l2by_l2ay * l1ax_l2ax) / dem
     b = (l1bx_l1ax * l1ay_l2ay - l1by_l1ay * l1ax_l2ax) / dem
-    if 0.0 <= a <= 1.0 and 0.0 <= b <= 1.0:
-        return True, (l1a[0] + a * l1bx_l1ax, l1a[1] + a * l1by_l1ay)
+    if -1e-7 <= a <= 1.0 + 1e-7 and -1e-7 <= b <= 1.0 + 1e-7:
+        ac = 0.0 if a < 0.0 else (1.0 if a > 1.0 else a)
+        return True, (l1a[0] + ac * l1bx_l1ax, l1a[1] + ac * l1by_l1ay)
     return False, (0.0, 0.0)
 
 
@@ -394,17 +403,39 @@ def _vec_close(p1: tuple[float, float], p2: tuple[float, float]) -> bool:
 
 def _norm_vec(dx: float, dy: float) -> tuple[float, float]:
     mag = math.hypot(dx, dy)
-    if mag < 1e-10:
+    if mag <= 1e-5:
         return (0.0, 0.0)
     return (dx / mag, dy / mag)
+
+
+def _vertex_needs_trim(points: list[tuple[float, float]], idx: int) -> bool:
+    n = len(points)
+    if n == 0:
+        return False
+    if n < 3:
+        return True
+    p_try = points[idx]
+    r_pt = points[(idx + 1) % n]
+    l_pt = points[n - 1 if idx == 0 else idx - 1]
+    if _vec_close(l_pt, r_pt) or _vec_close(l_pt, p_try) or _vec_close(r_pt, p_try):
+        return True
+    n1 = _norm_vec(p_try[0] - l_pt[0], p_try[1] - l_pt[1])
+    n2 = _norm_vec(r_pt[0] - p_try[0], r_pt[1] - p_try[1])
+    n3 = _norm_vec(p_try[0] - r_pt[0], p_try[1] - r_pt[1])
+    if _vec_close(n1, n2) or _vec_close(n1, n3):
+        return True
+    if n >= 6:
+        if _vec_close(l_pt, points[(idx + 4) % n]) and _vec_close(p_try, points[(idx + 3) % n]) and _vec_close(r_pt, points[(idx + 2) % n]):
+            return True
+        if _vec_close(l_pt, points[(idx + 3) % n]) and _vec_close(p_try, points[(idx + 2) % n]):
+            return True
+    return False
 
 
 def _trim_points(points: list[tuple[float, float]]) -> None:
     i = 0
     while i < len(points):
         n = len(points)
-        if n < 3:
-            break
         p_try = points[i]
         r_pt = points[(i + 1) % n]
         l_pt = points[n - 1 if i == 0 else i - 1]
@@ -455,16 +486,29 @@ def _triangulate_ear_clipping(points: list[tuple[float, float]]) -> tuple[list[t
     pts = list(points)
     tri_pts: list[tuple[float, float]] = []
     i = 0
-    trim_flag = True
+    first_trim = True
+    trim_near = -1
     safe_count = 0
 
     while pts:
         if safe_count > len(pts) * 2:
             break
-        if trim_flag:
+        if first_trim:
             safe_count = 0
             _trim_points(pts)
-            trim_flag = False
+            first_trim = False
+        elif trim_near >= 0:
+            safe_count = 0
+            n_cur = len(pts)
+            if n_cur > 0:
+                if n_cur < 3:
+                    _trim_points(pts)
+                else:
+                    for off in (-5, -4, -3, -2, -1, 0, 1):
+                        if _vertex_needs_trim(pts, (trim_near + off) % n_cur):
+                            _trim_points(pts)
+                            break
+            trim_near = -1
         else:
             safe_count += 1
 
@@ -486,65 +530,77 @@ def _triangulate_ear_clipping(points: list[tuple[float, float]]) -> tuple[list[t
                   (p2[0] - p1[0]) * (p2[1] + p1[1]) +
                   (p0[0] - p2[0]) * (p0[1] + p2[1]))
         if cw_sum > 0.0:
-            # ContainsAnyOtherPoint check
-            rmin_x = min(p0[0], p1[0], p2[0])
-            rmin_y = min(p0[1], p1[1], p2[1])
-            rmax_x = max(p0[0], p1[0], p2[0])
-            rmax_y = max(p0[1], p1[1], p2[1])
-
             p0x, p0y = p0
             p1x, p1y = p1
             p2x, p2y = p2
+            rmin_x = p0x if p0x < p1x else p1x
+            if p2x < rmin_x:
+                rmin_x = p2x
+            rmax_x = p0x if p0x > p1x else p1x
+            if p2x > rmax_x:
+                rmax_x = p2x
+            rmin_y = p0y if p0y < p1y else p1y
+            if p2y < rmin_y:
+                rmin_y = p2y
+            rmax_y = p0y if p0y > p1y else p1y
+            if p2y > rmax_y:
+                rmax_y = p2y
+
             blocked = False
+            edges = (
+                (p0, p1, p1x - p0x, p1y - p0y),
+                (p0, p2, p2x - p0x, p2y - p0y),
+                (p1, p2, p2x - p1x, p2y - p1y),
+            )
 
+            # Match LevelCreatorWorker.ContainsAnyOtherPoint:
+            # if (triangle.Contains(point)) continue; skips BOTH point-in-triangle AND segment-intersects-triangle!
+            pt = pts[0]
             for k in range(n):
-                pt = pts[k]
-                if pt != p0 and pt != p1 and pt != p2:
-                    px, py = pt
-                    if rmin_x <= px <= rmax_x and rmin_y <= py <= rmax_y:
-                        d1 = (px - p1x) * (p0y - p1y) - (p0x - p1x) * (py - p1y)
-                        d2 = (px - p2x) * (p1y - p2y) - (p1x - p2x) * (py - p2y)
-                        d3 = (px - p0x) * (p2y - p0y) - (p2x - p0x) * (py - p0y)
-                        if d1 != 0.0 and d2 != 0.0 and d3 != 0.0:
-                            if not (((d1 < 0.0) or (d2 < 0.0) or (d3 < 0.0)) and ((d1 > 0.0) or (d2 > 0.0) or (d3 > 0.0))):
-                                blocked = True
-                                break
-
-                pt2 = pts[(k + 1) % n]
-                # Segment intersection against the 3 triangle edges (strict 0 < a < 1 and 0 < b < 1)
-                smin_x = pt[0] if pt[0] < pt2[0] else pt2[0]
-                smax_x = pt2[0] if pt[0] < pt2[0] else pt[0]
-                if smax_x < rmin_x or smin_x > rmax_x:
-                    continue
-                smin_y = pt[1] if pt[1] < pt2[1] else pt2[1]
-                smax_y = pt2[1] if pt[1] < pt2[1] else pt[1]
-                if smax_y < rmin_y or smin_y > rmax_y:
+                pt2 = pts[0 if k + 1 == n else k + 1]
+                if pt == p0 or pt == p1 or pt == p2 or _vec_close(pt, p0) or _vec_close(pt, p1) or _vec_close(pt, p2):
+                    pt = pt2
                     continue
 
-                l1bx_l1ax = pt2[0] - pt[0]
-                l1by_l1ay = pt2[1] - pt[1]
-                for ea, eb in ((p0, p1), (p0, p2), (p1, p2)):
-                    l2bx_l2ax = eb[0] - ea[0]
-                    l2by_l2ay = eb[1] - ea[1]
-                    dem = l2by_l2ay * l1bx_l1ax - l2bx_l2ax * l1by_l1ay
-                    if abs(dem) < 1e-12:
-                        continue
-                    l1ax_l2ax = pt[0] - ea[0]
-                    l1ay_l2ay = pt[1] - ea[1]
-                    a = (l2bx_l2ax * l1ay_l2ay - l2by_l2ay * l1ax_l2ax) / dem
-                    if 0.0 < a < 1.0:
-                        b = (l1bx_l1ax * l1ay_l2ay - l1by_l1ay * l1ax_l2ax) / dem
-                        if 0.0 < b < 1.0:
+                px, py = pt
+                if rmin_x <= px <= rmax_x and rmin_y <= py <= rmax_y:
+                    d1 = (px - p1x) * (p0y - p1y) - (p0x - p1x) * (py - p1y)
+                    d2 = (px - p2x) * (p1y - p2y) - (p1x - p2x) * (py - p2y)
+                    d3 = (px - p0x) * (p2y - p0y) - (p2x - p0x) * (py - p0y)
+                    if d1 != 0.0 and d2 != 0.0 and d3 != 0.0:
+                        if not (((d1 < 0.0) or (d2 < 0.0) or (d3 < 0.0)) and ((d1 > 0.0) or (d2 > 0.0) or (d3 > 0.0))):
                             blocked = True
                             break
-                if blocked:
-                    break
+
+                p2x_k, p2y_k = pt2
+                if not ((px < rmin_x and p2x_k < rmin_x) or (px > rmax_x and p2x_k > rmax_x) or
+                        (py < rmin_y and p2y_k < rmin_y) or (py > rmax_y and p2y_k > rmax_y)):
+                    l1bx_l1ax = p2x_k - px
+                    l1by_l1ay = p2y_k - py
+                    for ea, eb, l2bx_l2ax, l2by_l2ay in edges:
+                        # Non-parallel segments sharing an endpoint intersect AT that endpoint (a,b in {0,1}), never strictly in (0,1).
+                        if pt2 == ea or pt2 == eb or _vec_close(pt2, ea) or _vec_close(pt2, eb):
+                            continue
+                        dem = l2by_l2ay * l1bx_l1ax - l2bx_l2ax * l1by_l1ay
+                        if abs(dem) < 1e-12:
+                            continue
+                        l1ax_l2ax = px - ea[0]
+                        l1ay_l2ay = py - ea[1]
+                        a = (l2bx_l2ax * l1ay_l2ay - l2by_l2ay * l1ax_l2ax) / dem
+                        if 1e-9 < a < 1.0 - 1e-9:
+                            b = (l1bx_l1ax * l1ay_l2ay - l1by_l1ay * l1ax_l2ax) / dem
+                            if 1e-9 < b < 1.0 - 1e-9:
+                                blocked = True
+                                break
+                    if blocked:
+                        break
+                pt = pt2
 
             if not blocked:
                 tri_pts.extend((p0, p1, p2))
                 safe_count = 0
                 pts.pop(i)
-                trim_flag = True
+                trim_near = i
                 continue
         i += 1
 
@@ -750,13 +806,29 @@ def generate_level_bytes(
                     if _mark_cells(x, y, rw, rh, contains, loc, inside_idx, marker, cur_marker, _LOC_INSIDE, num_inside):
                         num_inside += 1
 
+        hole_bboxes: list[list[int]] = [[rw, rh, 0, 0] for _ in range(num_inside)]
+        if num_inside > 0:
+            for idx_c, hi in enumerate(inside_idx):
+                if hi >= 0:
+                    cx, cy = idx_c % rw, idx_c // rw
+                    hb = hole_bboxes[hi]
+                    if cx < hb[0]:
+                        hb[0] = cx
+                    if cy < hb[1]:
+                        hb[1] = cy
+                    if cx > hb[2]:
+                        hb[2] = cx
+                    if cy > hb[3]:
+                        hb[3] = cy
+
         all_pts: list[list[tuple[float, float]]] = []
         leftmost_pts: list[tuple[float, float]] = []
         leftmost_idx: list[int] = []
         failed_contour = False
 
         for area_i in range(-1, num_inside):
-            corners, start = _get_corners(rw, rh, contains, loc, inside_idx, area_i)
+            hb_tuple = tuple(hole_bboxes[area_i]) if area_i >= 0 else None  # type: ignore[arg-type]
+            corners, start = _get_corners(rw, rh, contains, loc, inside_idx, area_i, hb_tuple)
             if corners is None or start is None:
                 if area_i == -1:
                     failed_contour = True
@@ -978,7 +1050,7 @@ class LevelCreatorManager:
             'importMode': 'Batch',
             'batchInputFolder': str(self.output_dir),
             'outputFolder': str(self.default_out_folder),
-            'lineThreshold': 200,
+            'lineThreshold': 70,
             'ignoreWhiteRegions': False,
             'noLineMode': False,
             'blackBackgroundWhiteLineMode': False,
