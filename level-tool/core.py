@@ -489,7 +489,7 @@ class Store:
             settings = copy.deepcopy(self.config)
             if prompt and isinstance(prompt, str) and prompt.strip():
                 p_text = prompt.strip()
-                if action == 'origin':
+                if action in ('origin', 'all'):
                     settings['origin_prompt'] = p_text
                 elif action == 'patch':
                     settings['patch_prompt'] = p_text

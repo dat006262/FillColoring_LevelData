@@ -45,7 +45,7 @@ function Open-StudioBrowser($targetUrl) {
 function Get-ServerRevision($dir) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $ms = New-Object System.IO.MemoryStream
-    foreach ($name in @('server.py', 'core.py', 'browser_bridge.py', 'catalog.py', 'level_creator.py')) {
+    foreach ($name in @('server.py', 'core.py', 'browser_bridge.py', 'catalog.py', 'level_creator.py', 'theme_builder.py')) {
         $p = Join-Path $dir $name
         if (Test-Path -LiteralPath $p) {
             $b = [System.IO.File]::ReadAllBytes($p)

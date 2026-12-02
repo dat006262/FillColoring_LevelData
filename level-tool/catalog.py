@@ -79,6 +79,7 @@ def _build_explore_dto(explore_data: dict[str, Any] | None) -> dict[str, Any]:
                 'pictures': [
                     {
                         'pictureId': str(p.get('id') or p.get('pictureId') or ''),
+                        'version': max(1, int(p.get('version', 1) or 1)),
                         'name': str(p.get('name') or ''),
                         'width': int(p.get('cachedTextureWidth', p.get('width', 0)) or 0),
                         'height': int(p.get('cachedTextureHeight', p.get('height', 0)) or 0),
@@ -124,7 +125,67 @@ def sha256_hex(raw: bytes) -> str:
 def gzip_bytes(raw: bytes) -> bytes:
     if len(raw) >= 2 and raw[0] == 0x1F and raw[1] == 0x8B:
         return raw
-    return gzip.compress(raw, compresslevel=9)
+    return gzip.compress(raw, compresslevel=9, mtime=0)
+
+
+def clean_picture_directory(pic_dir: Path, *keep_relatives: str) -> None:
+    """Remove legacy subdirectories (e.g. r1/) and stale versioned files in pictures/<id>/."""
+    if not pic_dir.is_dir():
+        return
+    keep_names = {Path(rel).name.lower() for rel in keep_relatives if rel}
+    for child in list(pic_dir.iterdir()):
+        if child.is_dir():
+            shutil.rmtree(child, ignore_errors=True)
+        elif child.name.lower() not in keep_names:
+            child.unlink(missing_ok=True)
+
+
+def build_version_manifest(pictures: list[dict[str, Any]], catalog_revision: str = '') -> dict[str, Any]:
+    """Build and validate RemotePictureVersionManifest matching RemotePictureCatalog.cs."""
+    if len(pictures) > 10000:
+        raise WorkflowError('Số lượng tranh trong versions.json vượt quá giới hạn 10000.')
+    seen_ids: set[str] = set()
+    items: list[dict[str, Any]] = []
+    for p in pictures:
+        if not isinstance(p, dict):
+            continue
+        pid = validate_picture_id(p.get('id', ''))
+        if pid in seen_ids:
+            raise WorkflowError(f'Trùng ID trong versions.json: {pid}')
+        seen_ids.add(pid)
+        ver = max(1, int(p.get('version', 1) or 1))
+        items.append({'id': pid, 'version': ver})
+    return {
+        'schemaVersion': 1,
+        'catalogRevision': str(catalog_revision or ''),
+        'pictures': items,
+    }
+
+
+def write_version_manifest(path: Path, pictures: list[dict[str, Any]], catalog_revision: str = '') -> dict[str, Any]:
+    """Atomically write compact versions.json (matching JsonUtility.ToJson(..., false))."""
+    manifest = build_version_manifest(pictures, catalog_revision=catalog_revision)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(manifest, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+    os.replace(tmp, path)
+    return manifest
+
+
+def sync_versions_manifest_from_catalog(server_dir: Path | None) -> dict[str, Any] | None:
+    """Ensure ServerData/Pictures/versions.json matches catalog.json before hosting deploy."""
+    if server_dir is None:
+        return None
+    catalog_path = Path(server_dir) / 'catalog.json'
+    if not catalog_path.is_file():
+        return None
+    cat = json.loads(catalog_path.read_text(encoding='utf-8'))
+    pics = cat.get('pictures') if isinstance(cat, dict) else None
+    if not isinstance(pics, list):
+        return None
+    valid_pics = [p for p in pics if isinstance(p, dict) and str(p.get('id') or '').strip()]
+    return write_version_manifest(Path(server_dir) / 'versions.json', valid_pics, str(cat.get('revision') or ''))
 
 
 def parse_level_bytes(raw: bytes) -> dict[str, int]:
@@ -265,6 +326,7 @@ def _normalize_picture(raw: dict[str, Any] | None, *, force_free: bool = False) 
     price = 0 if force_free else max(0, int(raw.get('price', 0) or 0))
     return {
         'id': pic_id,
+        'version': max(1, int(raw.get('version', 1) or 1)),
         'name': str(raw.get('name') if raw.get('name') is not None else raw.get('Name', '') or ''),
         'tags': _normalize_tags(raw.get('tags', [])),
         'priceType': price_type,
@@ -350,6 +412,7 @@ class CatalogStore:
             'server_data_dir': str(sd) if sd else '',
             'server_data_exists': bool(sd and sd.exists()),
             'catalog_json_exists': bool(sd and (sd / 'catalog.json').is_file()),
+            'versions_json_exists': bool(sd and (sd / 'versions.json').is_file()),
         }
 
     def save_settings(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -760,15 +823,6 @@ class CatalogStore:
         path = self._asset_path(pic_id, kind)
         with self.lock:
             path.unlink(missing_ok=True)
-            if kind == 'thumbnail_from_color':
-                cpath = pdir / 'color.jpg'
-                if not cpath.is_file():
-                    raise WorkflowError('Chưa có Colored Texture để tạo thumbnail.')
-                jpg, w, h = encode_thumbnail_jpg(cpath.read_bytes(), max_size=thumb_max, quality=quality)
-                (pdir / 'thumbnail.jpg').write_bytes(jpg)
-                self._save_working()
-                return {'ok': True, 'kind': 'thumbnail', 'width': w, 'height': h, 'size': len(jpg), 'state': self.state()}
-
             if kind == 'regions':
                 def upd(p):
                     p['fileByteName'] = ''
@@ -840,6 +894,11 @@ class CatalogStore:
                         changed = True
                     if not p.get('regionCount') and src.get('regionCount'):
                         p['regionCount'] = src['regionCount']
+                        changed = True
+                    src_ver = max(1, int(src.get('version', 1) or 1))
+                    cur_ver = max(1, int(p.get('version', 1) or 1))
+                    if src_ver > cur_ver:
+                        p['version'] = src_ver
                         changed = True
                     if changed:
                         linked += 1
@@ -914,6 +973,9 @@ class CatalogStore:
                 existing = next((i for i, p in enumerate(lib) if str(p.get('id', '')).lower() == final_id.lower()), None)
                 if existing is not None:
                     old = lib[existing]
+                    new_pic['version'] = max(1, int(old.get('version', 1) or 1))
+                    new_pic['revision'] = max(1, int(old.get('revision', 1) or 1))
+                    new_pic['layoutVersion'] = max(1, int(old.get('layoutVersion', 1) or 1))
                     new_pic['name'] = new_pic['name'] or old.get('name', '')
                     new_pic['tags'] = new_pic['tags'] or old.get('tags', [])
                     new_pic['priceType'] = old.get('priceType', 0)
@@ -975,14 +1037,32 @@ class CatalogStore:
                 raise
             return None, 'missing'
 
-    def _pull_file(self, rel_path: str, dst: Path, source: str) -> None:
+    def _sync_pulled_file(self, file_info: dict[str, Any] | None, legacy_rel: str, dst: Path, source: str) -> None:
         sd = self.server_data_dir()
-        local_file = (sd / rel_path) if sd else None
-        if source in ('auto', 'local') and local_file and local_file.is_file():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(local_file, dst)
+        rel_path = str((file_info or {}).get('path') or '').strip()
+        expected_sha = str((file_info or {}).get('sha256') or '').strip().lower()
+
+        if source in ('auto', 'local') and sd is not None:
+            local_candidate = (sd / rel_path) if rel_path else None
+            legacy_candidate = (sd / legacy_rel) if legacy_rel else None
+            local_src = (
+                local_candidate if (local_candidate is not None and local_candidate.is_file())
+                else (legacy_candidate if (legacy_candidate is not None and legacy_candidate.is_file()) else None)
+            )
+            if local_src is not None:
+                src_bytes = local_src.read_bytes()
+                if not dst.is_file() or sha256_hex(dst.read_bytes()) != sha256_hex(src_bytes):
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(local_src, dst)
+                return
+            if source == 'local':
+                return
+        elif source == 'local':
             return
-        if source == 'local':
+
+        if not rel_path:
+            return
+        if dst.is_file() and expected_sha and sha256_hex(dst.read_bytes()) == expected_sha:
             return
         try:
             data = self._fetch_remote_bytes(rel_path)
@@ -998,6 +1078,16 @@ class CatalogStore:
         with self.lock:
             pulled_sources = []
             catalog_cache = None
+            version_map: dict[str, int] = {}
+            try:
+                ver_json, ver_src = self._load_json_source('versions.json', source)
+            except WorkflowError:
+                ver_json, ver_src = None, 'missing'
+            if isinstance(ver_json, dict) and isinstance(ver_json.get('pictures'), list):
+                pulled_sources.append(f'versions:{ver_src}')
+                for item in ver_json['pictures']:
+                    if isinstance(item, dict) and item.get('id'):
+                        version_map[str(item['id']).lower()] = max(1, int(item.get('version', 1) or 1))
 
             if pull_library:
                 catalog, src_used = self._load_json_source('catalog.json', source)
@@ -1009,12 +1099,13 @@ class CatalogStore:
                     pdir = self._pic_dir(pid)
                     pdir.mkdir(parents=True, exist_ok=True)
                     for key, target_name in (('color', 'color.jpg'), ('thumbnail', 'thumbnail.jpg'), ('regions', 'regions.bytes')):
-                        rel = (entry.get(key) or {}).get('path')
-                        if rel:
-                            self._pull_file(rel, pdir / target_name, source)
+                        self._sync_pulled_file(entry.get(key), f'pictures/{pid}/r1/{target_name}', pdir / target_name, source)
+                    entry_ver = max(1, int(entry.get('version', 1) or 1), version_map.get(pid.lower(), 1))
+                    version_map[pid.lower()] = entry_ver
                     if entry.get('inLibrary', True):
                         pictures.append(_normalize_picture({
                             'id': pid,
+                            'version': entry_ver,
                             'name': entry.get('name', ''),
                             'tags': entry.get('tags', []),
                             'priceType': entry.get('priceType', 0),
@@ -1035,16 +1126,22 @@ class CatalogStore:
                 if daily_json:
                     pulled_sources.append(f'daily:{src_used}')
                     dp = daily_json.get('defaultPicture')
+                    norm_dp = _normalize_picture(dp, force_free=True) if dp else None
+                    if norm_dp and norm_dp['id']:
+                        norm_dp['version'] = max(norm_dp['version'], version_map.get(norm_dp['id'].lower(), 1))
                     entries = []
                     for e in daily_json.get('entries', []):
+                        pic = _normalize_picture(e, force_free=True)
+                        if pic['id']:
+                            pic['version'] = max(pic['version'], version_map.get(pic['id'].lower(), 1))
                         entries.append({
                             'year': int(e.get('year', 0) or 0),
                             'month': int(e.get('month', 0) or 0),
                             'day': int(e.get('day', 0) or 0),
-                            'picture': _normalize_picture(e, force_free=True),
+                            'picture': pic,
                         })
                     self.working['daily'] = {
-                        'defaultPicture': _normalize_picture(dp, force_free=True) if dp else None,
+                        'defaultPicture': norm_dp,
                         'entries': entries,
                     }
 
@@ -1062,14 +1159,19 @@ class CatalogStore:
                     cat_explore = (catalog_cache or {}).get('explore')
                     if cat_explore and (cat_explore.get('hasData') or cat_explore.get('sections')):
                         explore_json = cat_explore
-                        src_used = f'catalog-explore'
+                        src_used = 'catalog-explore'
                 if explore_json:
                     pulled_sources.append(f'explore:{src_used}')
                     sections = []
                     for s in explore_json.get('sections', []):
                         albums = []
                         for a in s.get('albums', []):
-                            pics = [_normalize_picture(p) for p in a.get('pictures', [])]
+                            pics = []
+                            for raw_p in a.get('pictures', []):
+                                np = _normalize_picture(raw_p)
+                                if np['id']:
+                                    np['version'] = max(np['version'], version_map.get(np['id'].lower(), 1))
+                                pics.append(np)
                             albums.append({
                                 'name': str(a.get('name') or ''),
                                 'nameTranslations': _normalize_translations(a.get('nameTranslations')),
@@ -1090,24 +1192,45 @@ class CatalogStore:
             self._save_working()
             return {'sources': pulled_sources, 'state': self.state()}
 
-    def _resolve_server_asset(self, pic_id: str, rel_name: str, fallback_rel: str) -> bytes | None:
+    def _resolve_server_asset(self, pic_id: str, rel_name: str, prev_file_info: dict[str, Any] | None, rev: int = 1) -> bytes | None:
         local_working = self.content_dir / pic_id / rel_name
         if local_working.is_file():
             return local_working.read_bytes()
         sd = self.server_data_dir()
         if sd:
-            existing = sd / fallback_rel
-            if existing.is_file():
-                return existing.read_bytes()
+            prev_rel = str((prev_file_info or {}).get('path') or '').strip()
+            candidates = []
+            if prev_rel:
+                candidates.append(sd / prev_rel)
+            candidates.append(sd / f'pictures/{pic_id}/r{max(1, rev)}/{rel_name}')
+            candidates.append(sd / f'pictures/{pic_id}/r1/{rel_name}')
+            for candidate in candidates:
+                if candidate.is_file():
+                    return candidate.read_bytes()
         return None
 
     def push_data(self, *, push_library: bool = True, push_daily: bool = True, push_explore: bool = True) -> dict[str, Any]:
-        """Package Working Copy to ServerData/Pictures (catalog.json, daily.json, explore.json, pictures/<id>/r1/)."""
+        """Package Working Copy to ServerData/Pictures (versions.json, catalog.json, daily.json, explore.json, pictures/<id>/*_v<ver>_<sha8>)."""
         with self.lock:
             sd = self.server_data_dir()
             if sd is None:
                 raise WorkflowError('Chưa cấu hình đường dẫn project FillColoring trong tab General & Hosting.')
             sd.mkdir(parents=True, exist_ok=True)
+
+            prev_cat = None
+            if (sd / 'catalog.json').is_file():
+                try:
+                    prev_cat = json.loads((sd / 'catalog.json').read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    prev_cat = None
+
+            previous_by_id: dict[str, dict[str, Any]] = {}
+            if isinstance(prev_cat, dict):
+                for prev in prev_cat.get('pictures', []):
+                    if isinstance(prev, dict) and prev.get('id'):
+                        pid_str = str(prev['id'])
+                        previous_by_id[pid_str] = prev
+                        previous_by_id.setdefault(pid_str.lower(), prev)
 
             # Collect unique items across Library (inLibrary=True), Daily & Explore (inLibrary=False if absent)
             export_items: dict[str, tuple[dict[str, Any], bool]] = {}
@@ -1140,12 +1263,18 @@ class CatalogStore:
             quality = int(self.config.get('jpeg_quality', 85))
             thumb_max = int(self.config.get('thumb_max_size', 256))
 
+            def write_server_file(rel: str, data: bytes, sha_hex: str) -> dict[str, Any]:
+                target = sd / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                return {'path': rel, 'size': len(data), 'sha256': sha_hex}
+
             for _key, (pic, in_library) in export_items.items():
                 pid = validate_picture_id(pic['id'])
-                rev = max(1, int(pic.get('revision', 1) or 1))
-                prefix = f'pictures/{pid}/r{rev}/'
+                prev_entry = previous_by_id.get(pid) or previous_by_id.get(pid.lower())
+                cur_rev_hint = max(1, int(pic.get('revision', 1) or 1))
 
-                raw_regions = self._resolve_server_asset(pid, 'regions.bytes', f'{prefix}regions.bytes')
+                raw_regions = self._resolve_server_asset(pid, 'regions.bytes', (prev_entry or {}).get('regions'), cur_rev_hint)
                 if not raw_regions:
                     skipped.append({'id': pid, 'reason': 'Thiếu FileByte (regions.bytes)'})
                     continue
@@ -1153,26 +1282,58 @@ class CatalogStore:
                 parsed = parse_level_bytes(raw_regions)
                 gz_regions = gzip_bytes(raw_regions)
 
-                color_bytes = self._resolve_server_asset(pid, 'color.jpg', f'{prefix}color.jpg')
+                color_bytes = self._resolve_server_asset(pid, 'color.jpg', (prev_entry or {}).get('color'), cur_rev_hint)
                 if not color_bytes:
                     skipped.append({'id': pid, 'reason': 'Thiếu ColoredTexture (color.jpg)'})
                     continue
 
-                thumb_bytes = self._resolve_server_asset(pid, 'thumbnail.jpg', f'{prefix}thumbnail.jpg')
+                thumb_bytes = self._resolve_server_asset(pid, 'thumbnail.jpg', (prev_entry or {}).get('thumbnail'), cur_rev_hint)
                 if not thumb_bytes:
                     thumb_bytes, _, _ = encode_thumbnail_jpg(color_bytes, max_size=thumb_max, quality=quality)
 
-                def write_server_file(rel: str, data: bytes) -> dict[str, Any]:
-                    target = sd / rel
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(data)
-                    return {'path': rel, 'size': len(data), 'sha256': sha256_hex(data)}
+                regions_sha = sha256_hex(gz_regions)
+                color_sha = sha256_hex(color_bytes)
+                thumb_sha = sha256_hex(thumb_bytes)
+
+                prev_regions_sha = ((prev_entry or {}).get('regions') or {}).get('sha256')
+                prev_color_sha = ((prev_entry or {}).get('color') or {}).get('sha256')
+                prev_thumb_sha = ((prev_entry or {}).get('thumbnail') or {}).get('sha256')
+
+                regions_changed = not prev_regions_sha or prev_regions_sha != regions_sha
+                any_file_changed = (
+                    regions_changed
+                    or not prev_color_sha or prev_color_sha != color_sha
+                    or not prev_thumb_sha or prev_thumb_sha != thumb_sha
+                )
+
+                ver = max(1, int(pic.get('version', 1) or 1))
+                if prev_entry is not None:
+                    prev_ver = max(1, int(prev_entry.get('version', 1) or 1))
+                    ver = (prev_ver + 1) if (any_file_changed and ver <= prev_ver) else max(ver, prev_ver)
+
+                prev_rev = max(1, int(prev_entry.get('revision', 1) or 1)) if prev_entry is not None else 1
+                prev_layout = max(1, int(prev_entry.get('layoutVersion', 1) or 1)) if prev_entry is not None else 1
+                rev = 1 if prev_entry is None else (prev_rev + 1 if any_file_changed else prev_rev)
+                layout_ver = 1 if prev_entry is None else (prev_layout + 1 if regions_changed else prev_layout)
+
+                def sync_ver(target: dict[str, Any], _v: int = ver, _r: int = rev, _lv: int = layout_ver) -> None:
+                    target['version'] = _v
+                    target['revision'] = _r
+                    target['layoutVersion'] = _lv
+
+                self._for_each_picture_with_id(pid, sync_ver)
+                sync_ver(pic)
+
+                regions_rel = f'pictures/{pid}/regions_v{ver}_{regions_sha[:8]}.bytes'
+                color_rel = f'pictures/{pid}/color_v{ver}_{color_sha[:8]}.jpg'
+                thumb_rel = f'pictures/{pid}/thumbnail_v{ver}_{thumb_sha[:8]}.jpg'
 
                 entry = {
                     'id': pid,
+                    'version': ver,
                     'name': str(pic.get('name') or ''),
                     'revision': rev,
-                    'layoutVersion': max(1, int(pic.get('layoutVersion', 1) or 1)),
+                    'layoutVersion': layout_ver,
                     'formatVersion': 1,
                     'width': parsed['width'],
                     'height': parsed['height'],
@@ -1181,27 +1342,33 @@ class CatalogStore:
                     'priceType': int(pic.get('priceType', 0) or 0),
                     'tags': _normalize_tags(pic.get('tags', [])),
                     'inLibrary': bool(in_library),
-                    'color': write_server_file(prefix + 'color.jpg', color_bytes),
-                    'thumbnail': write_server_file(prefix + 'thumbnail.jpg', thumb_bytes),
-                    'regions': write_server_file(prefix + 'regions.bytes', gz_regions),
+                    'color': write_server_file(color_rel, color_bytes, color_sha),
+                    'thumbnail': write_server_file(thumb_rel, thumb_bytes, thumb_sha),
+                    'regions': write_server_file(regions_rel, gz_regions, regions_sha),
                 }
+                clean_picture_directory(sd / 'pictures' / pid, regions_rel, color_rel, thumb_rel)
                 exported_entries.append(entry)
 
-            # Preserve existing inLibrary=False entries if doing a partial push without Daily/Explore loaded
-            prev_cat = None
-            if (sd / 'catalog.json').is_file():
-                try:
-                    prev_cat = json.loads((sd / 'catalog.json').read_text(encoding='utf-8'))
-                except (OSError, ValueError):
-                    prev_cat = None
-
-            if (not push_daily or not push_explore) and prev_cat:
+            # Preserve existing entries on partial push when other tabs were not loaded
+            if prev_cat:
                 exported_ids = {e['id'].lower() for e in exported_entries}
+                preserve_lib = not push_library and not self.working.get('library')
+                preserve_non_lib = not push_daily or not push_explore
                 for prev in prev_cat.get('pictures', []):
+                    if not isinstance(prev, dict):
+                        continue
                     prev_id = str(prev.get('id') or '').lower()
-                    if prev_id and not prev.get('inLibrary', True) and prev_id not in exported_ids:
-                        exported_entries.append(prev)
+                    if not prev_id or prev_id in exported_ids:
+                        continue
+                    in_lib = bool(prev.get('inLibrary', True))
+                    if (in_lib and preserve_lib) or (not in_lib and preserve_non_lib):
+                        prev_copy = dict(prev)
+                        prev_copy['version'] = max(1, int(prev_copy.get('version', 1) or 1))
+                        exported_entries.append(prev_copy)
                         exported_ids.add(prev_id)
+
+            if self.working.get('has_working') or export_items:
+                self._save_working()
 
             explore_out = _build_explore_dto(self.working.get('explore'))
             if not push_explore and not explore_out['sections']:
@@ -1217,14 +1384,15 @@ class CatalogStore:
             if not push_library and not tag_trans_out and prev_cat and isinstance(prev_cat.get('tagTranslations'), list):
                 tag_trans_out = _normalize_tag_translations(prev_cat['tagTranslations'])
 
-            # Write catalog.json (bundling tagTranslations + explore metadata & translations)
+            catalog_rev = datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')
             catalog_payload = {
                 'schemaVersion': 1,
-                'revision': datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S'),
+                'revision': catalog_rev,
                 'pictures': exported_entries,
                 'tagTranslations': tag_trans_out,
                 'explore': explore_out,
             }
+            write_version_manifest(sd / 'versions.json', exported_entries, catalog_revision=catalog_rev)
             atomic_json(sd / 'catalog.json', catalog_payload)
 
             if push_daily:
@@ -1234,6 +1402,7 @@ class CatalogStore:
                         'month': month,
                         'day': day,
                         'pictureId': str(pic.get('id') or ''),
+                        'version': max(1, int(pic.get('version', 1) or 1)),
                         'name': str(pic.get('name') or ''),
                         'width': int(pic.get('cachedTextureWidth', 0) or 0),
                         'height': int(pic.get('cachedTextureHeight', 0) or 0),
@@ -1256,6 +1425,7 @@ class CatalogStore:
 
             return {
                 'exportedCount': len(exported_entries),
+                'versionsCount': len(exported_entries),
                 'skipped': skipped,
                 'serverDataDir': str(sd),
                 'catalogRevision': catalog_payload['revision'],
@@ -1268,13 +1438,19 @@ class CatalogStore:
         if not (Path(fc_root) / 'firebase.json').is_file():
             raise WorkflowError(f'Không tìm thấy firebase.json trong {fc_root}.')
 
+        sync_versions_manifest_from_catalog(self.server_data_dir())
+
         project_id = str(self.config.get('firebase_project') or DEFAULT_FIREBASE_PROJECT).strip()
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', project_id):
+            raise WorkflowError('Firebase Project ID không hợp lệ.')
         firebase_exe, node_dir = find_firebase_executable()
         env = os.environ.copy()
-        if node_dir and node_dir not in env.get('PATH', ''):
-            env['PATH'] = node_dir + os.pathsep + env.get('PATH', '')
+        extra_paths = [p for p in (node_dir, os.path.join(os.environ.get('ProgramFiles', ''), 'nodejs')) if p and os.path.isdir(p)]
+        for p in reversed(extra_paths):
+            if p not in env.get('PATH', ''):
+                env['PATH'] = p + os.pathsep + env.get('PATH', '')
 
-        cmd = ['cmd.exe', '/c', f'"{firebase_exe}" deploy --only hosting --project {project_id}'] if os.name == 'nt' else [
+        cmd = ['cmd.exe', '/c', firebase_exe, 'deploy', '--only', 'hosting', '--project', project_id] if os.name == 'nt' else [
             firebase_exe, 'deploy', '--only', 'hosting', '--project', project_id
         ]
         try:

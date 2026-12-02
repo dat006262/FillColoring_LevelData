@@ -64,19 +64,28 @@
   }
 
   function switchView(mode) {
-    activeView = (mode === 'catalog' || mode === 'creator') ? mode : 'studio';
+    activeView = (mode === 'catalog' || mode === 'creator' || mode === 'theme') ? mode : 'studio';
     localStorage.setItem('studio-view-mode', activeView);
     $('studio-view').hidden = activeView !== 'studio';
     $('catalog-view').hidden = activeView !== 'catalog';
     if ($('creator-view')) $('creator-view').hidden = activeView !== 'creator';
+    if ($('theme-view')) $('theme-view').hidden = activeView !== 'theme';
     $('nav-studio-btn')?.classList.toggle('active', activeView === 'studio');
+    $('nav-theme-btn')?.classList.toggle('active', activeView === 'theme');
     $('nav-creator-btn')?.classList.toggle('active', activeView === 'creator');
     $('nav-catalog-btn')?.classList.toggle('active', activeView === 'catalog');
     if (activeView === 'catalog') loadCatalogState();
     if (activeView === 'creator' && window.loadLevelCreatorState) window.loadLevelCreatorState();
+    if (activeView === 'theme' && window.loadThemeBuilderState) window.loadThemeBuilderState();
   }
   window.switchStudioView = switchView;
   window.reloadCatalogState = loadCatalogState;
+  window.openCatalogForTag = tag => {
+    activeLibTag = tag || 'All';
+    localStorage.setItem('catalog-lib-tag', activeLibTag);
+    switchView('catalog');
+    switchCatalogTab('library');
+  };
 
   function switchCatalogTab(tabName) {
     activeTab = tabName;
@@ -179,7 +188,8 @@
 
     const statusLine = el('p', 'cat-meta-note',
       `ServerData: ${s.server_data_dir || '(Chưa cấu hình)'} · ` +
-      (s.catalog_json_exists ? '✅ Đã có catalog.json' : '⚠️ Chưa thấy catalog.json tại ServerData'));
+      (s.catalog_json_exists ? '✅ Đã có catalog.json' : '⚠️ Chưa thấy catalog.json') + ' · ' +
+      (s.versions_json_exists ? '✅ Đã có versions.json' : '⚠️ Chưa thấy versions.json'));
     deployBox.append(statusLine);
 
     const actions = el('div', 'cat-row-actions');
@@ -256,7 +266,8 @@
     const card = el('div', 'cat-pic-card');
     const header = el('div', 'cat-pic-header');
 
-    const titleText = titlePrefix + (pic.name || pic.id || 'New Picture');
+    const picVer = Math.max(1, Math.floor(Number(pic.version || 1)));
+    const titleText = `${titlePrefix}[v${picVer}] ${pic.name || pic.id || 'New Picture'}`;
     const toggleBtn = el('button', 'cat-foldout', (isExpanded ? '▼ ' : '▶ ') + titleText);
     toggleBtn.type = 'button';
     toggleBtn.onclick = onToggle;
@@ -312,6 +323,21 @@
       onCommit([{ from: oldId, to: nextId }]);
     };
     grid.append(el('label', 'cat-detail-label', 'ID'), idInput);
+
+    // Version
+    const verInput = document.createElement('input');
+    verInput.type = 'number';
+    verInput.min = '1';
+    verInput.step = '1';
+    verInput.value = picVer;
+    verInput.onchange = () => {
+      const nextVer = Math.max(1, Math.floor(Number(verInput.value || 1)));
+      verInput.value = nextVer;
+      if (nextVer === Math.max(1, Math.floor(Number(pic.version || 1)))) return;
+      pic.version = nextVer;
+      onCommit();
+    };
+    grid.append(el('label', 'cat-detail-label', 'Version'), verInput);
 
     // Name
     const nameInput = document.createElement('input');
@@ -674,10 +700,12 @@
 
     const toolBtns = el('div', 'cat-toolbar-grid');
     toolBtns.append(
+      btn('✨ Tạo / Bổ sung Chủ đề', 'cat-btn cat-btn-push', () => switchView('theme')),
       btn('＋ Add Picture', 'cat-btn cat-btn-neutral', async () => {
         const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
         const newPic = {
           id: 'picture_' + stamp,
+          version: 1,
           name: 'New Picture',
           tags: activeLibTag !== 'All' ? [activeLibTag] : [],
           priceType: 0, // Default Free
@@ -805,7 +833,7 @@
     if (!daily.defaultPicture) {
       const dpBox = el('div', 'cat-box');
       dpBox.append(btn('⭐ Tạo Default Picture (unassigned days)', 'cat-btn cat-btn-neutral', async () => {
-        daily.defaultPicture = { id: 'daily_default', name: 'Default Daily', tags: [], priceType: 0, price: 0 };
+        daily.defaultPicture = { id: 'daily_default', version: 1, name: 'Default Daily', tags: [], priceType: 0, price: 0 };
         expandedDailyDefault = true;
         await saveDaily();
       }));
@@ -838,7 +866,7 @@
         const pad = n => String(n).padStart(2, '0');
         entries.push({
           year: y, month: m, day: d,
-          picture: { id: `daily_${y}${pad(m)}${pad(d)}`, name: `Daily ${y}-${pad(m)}-${pad(d)}`, tags: [], priceType: 0, price: 0 }
+          picture: { id: `daily_${y}${pad(m)}${pad(d)}`, version: 1, name: `Daily ${y}-${pad(m)}-${pad(d)}`, tags: [], priceType: 0, price: 0 }
         });
         expandedDaily.add(entries.length - 1);
         await saveDaily();
@@ -1217,7 +1245,7 @@
           albRight.append(
             btn('+ Add Picture', 'cat-btn cat-btn-mini', async () => {
               alb.pictures = alb.pictures || [];
-              alb.pictures.push({ id: '', name: '', tags: [], priceType: 0, price: 0, cachedTextureWidth: 0, cachedTextureHeight: 0 });
+              alb.pictures.push({ id: '', version: 1, name: '', tags: [], priceType: 0, price: 0, cachedTextureWidth: 0, cachedTextureHeight: 0 });
               expandedAlbums.add(albKey);
               expandedExplorePics.add(`${albKey}:${alb.pictures.length - 1}`);
               await saveExplore();
@@ -1331,8 +1359,8 @@
       const res = await catApi('push', { library, daily, explore });
       const skippedCount = (res.skipped || []).length;
       const msg = skippedCount
-        ? `✅ Đã PUSH ${res.exportedCount} tranh sang ServerData/Pictures (bỏ qua ${skippedCount} tranh chưa có FileByte).`
-        : `✅ Đã PUSH toàn bộ ${res.exportedCount} tranh sang ServerData/Pictures!`;
+        ? `✅ Đã PUSH ${res.exportedCount} tranh + versions.json sang ServerData/Pictures (bỏ qua ${skippedCount} tranh chưa có FileByte).`
+        : `✅ Đã PUSH toàn bộ ${res.exportedCount} tranh + versions.json sang ServerData/Pictures!`;
       showToast(msg);
       await loadCatalogState();
     } catch (e) {
@@ -1414,6 +1442,7 @@
 
   // ---------- Event Wiring ----------
   $('nav-studio-btn')?.addEventListener('click', () => switchView('studio'));
+  $('nav-theme-btn')?.addEventListener('click', () => switchView('theme'));
   $('nav-creator-btn')?.addEventListener('click', () => switchView('creator'));
   $('nav-catalog-btn')?.addEventListener('click', () => switchView('catalog'));
 
