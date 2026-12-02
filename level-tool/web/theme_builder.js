@@ -173,7 +173,7 @@
     const titleWrap = el('div', '');
     titleWrap.append(
       el('div', 'eyebrow', 'AUTO LIBRARY THEME PIPELINE · 1-CLICK TO DEPLOY'),
-      el('h1', '', '✨ Tạo / Bổ sung Chủ đề cho Tab Library')
+      el('h1', '', '📚 Library — Tạo / Bổ sung Chủ đề')
     );
     const rightControls = el('div', 'cat-pic-right');
     const focusLbl = el('label', 'tb-focus-toggle');
