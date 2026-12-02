@@ -316,7 +316,9 @@
     addToggleRow('Black Background / White Line', 'blackBackgroundWhiteLineMode', s.blackBackgroundWhiteLineMode);
     addNumberRow('Region Size Threshold', 'regionSizeThreshold', 1, s.regionSizeThreshold ?? 24);
     addSliderRow('Triangle Area Threshold', 'triangleAreaThreshold', 0, 500, 1, s.triangleAreaThreshold ?? 70);
-    addNumberRow('Color Merge Threshold', 'colorMergeThreshold', 0.01, s.colorMergeThreshold ?? 0.1);
+    addNumberRow('Color Merge Threshold', 'colorMergeThreshold', 0.1, s.colorMergeThreshold ?? 1.1);
+    addToggleRow('Gộp màu chỉ có 1 mảng (Merge Singletons)', 'mergeSingletonColors', s.mergeSingletonColors !== false);
+    addNumberRow('Ngưỡng gộp màu 1 mảng tối đa', 'singletonMergeThreshold', 0.1, s.singletonMergeThreshold ?? 2.5);
 
     mainBox.append(el('hr', 'lc-sep'));
 

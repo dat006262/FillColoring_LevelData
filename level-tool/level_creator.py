@@ -45,11 +45,16 @@ class LevelCreatorSettings:
     black_bg_white_line: bool = False
     region_size_threshold: int = 24
     triangle_area_threshold: float = 70.0
-    color_merge_threshold: float = 0.1
+    color_merge_threshold: float = 1.1
+    merge_singleton_colors: bool = True
+    singleton_merge_threshold: float = 2.5
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> 'LevelCreatorSettings':
         d = data or {}
+        merge_single = d.get('mergeSingletonColors', True)
+        if merge_single is None:
+            merge_single = True
         return cls(
             line_threshold=max(0, min(255, int(d.get('lineThreshold', 70) if d.get('lineThreshold') is not None else 70))),
             ignore_white_regions=bool(d.get('ignoreWhiteRegions', False)),
@@ -57,7 +62,9 @@ class LevelCreatorSettings:
             black_bg_white_line=bool(d.get('blackBackgroundWhiteLineMode', False)),
             region_size_threshold=max(1, int(d.get('regionSizeThreshold', 24) if d.get('regionSizeThreshold') is not None else 24)),
             triangle_area_threshold=max(0.0, min(5000.0, float(d.get('triangleAreaThreshold', 70.0) if d.get('triangleAreaThreshold') is not None else 70.0))),
-            color_merge_threshold=max(0.0, float(d.get('colorMergeThreshold', 0.1) if d.get('colorMergeThreshold') is not None else 0.1)),
+            color_merge_threshold=max(0.0, float(d.get('colorMergeThreshold', 1.1) if d.get('colorMergeThreshold') is not None else 1.1)),
+            merge_singleton_colors=bool(merge_single),
+            singleton_merge_threshold=max(0.0, float(d.get('singletonMergeThreshold', 2.5) if d.get('singletonMergeThreshold') is not None else 2.5)),
         )
 
 
@@ -904,6 +911,68 @@ def generate_level_bytes(
             colors_rgb.append(rgb)
             colors_lab.append(lab)
 
+    # Optional Pass 2: Merge singleton colors (colors with only 1 region) into nearest color within allowed threshold
+    if cfg.merge_singleton_colors and cfg.singleton_merge_threshold > 0.0 and len(colors_rgb) > 1:
+        counts = [0] * len(colors_rgb)
+        for reg in final_regions:
+            ci = reg['colorIndex']
+            if ci >= 0:
+                counts[ci] += 1
+
+        max_single_diff = max(cfg.color_merge_threshold, cfg.singleton_merge_threshold)
+        while True:
+            best_pair: tuple[int, int] | None = None
+            best_score: tuple[float, int] = (1e30, 0)
+            for s_idx in range(len(colors_rgb)):
+                if counts[s_idx] != 1:
+                    continue
+                s_lab = colors_lab[s_idx]
+                for t_idx in range(len(colors_rgb)):
+                    if t_idx == s_idx or counts[t_idx] <= 0:
+                        continue
+                    diff = _color_diff_lab(s_lab, colors_lab[t_idx])
+                    if diff <= max_single_diff:
+                        # Primary: smallest color distance; tie-breaker: prefer larger target group
+                        score = (round(diff, 6), -counts[t_idx])
+                        if score < best_score:
+                            best_score = score
+                            best_pair = (s_idx, t_idx)
+            if best_pair is None:
+                break
+
+            s_idx, t_idx = best_pair
+            if counts[t_idx] == 1:
+                r1, g1, b1 = colors_rgb[s_idx]
+                r2, g2, b2 = colors_rgb[t_idx]
+                avg_rgb = (round((r1 + r2) * 0.5), round((g1 + g2) * 0.5), round((b1 + b2) * 0.5))
+                colors_rgb[t_idx] = avg_rgb
+                colors_lab[t_idx] = _rgb_to_lab(*avg_rgb)
+
+            for reg in final_regions:
+                if reg['colorIndex'] == s_idx:
+                    reg['colorIndex'] = t_idx
+            counts[t_idx] += counts[s_idx]
+            counts[s_idx] = 0
+
+        remap: dict[int, int] = {}
+        new_colors_rgb: list[tuple[int, int, int]] = []
+        for old_ci, rgb in enumerate(colors_rgb):
+            if counts[old_ci] > 0:
+                remap[old_ci] = len(new_colors_rgb)
+                new_colors_rgb.append(rgb)
+        for reg in final_regions:
+            ci = reg['colorIndex']
+            if ci >= 0:
+                reg['colorIndex'] = remap[ci]
+        colors_rgb = new_colors_rgb
+
+    final_counts = [0] * len(colors_rgb)
+    for reg in final_regions:
+        ci = reg['colorIndex']
+        if 0 <= ci < len(final_counts):
+            final_counts[ci] += 1
+    singleton_color_count = sum(1 for c in final_counts if c == 1)
+
     # Serialize to FillColoring binary format
     buf = bytearray()
     buf += struct.pack('<3i', width, height, len(colors_rgb))
@@ -946,6 +1015,7 @@ def generate_level_bytes(
         'width': width,
         'height': height,
         'colorCount': len(colors_rgb),
+        'singletonColorCount': singleton_color_count,
         'regionCount': len(final_regions),
     }
 
@@ -1056,7 +1126,9 @@ class LevelCreatorManager:
             'blackBackgroundWhiteLineMode': False,
             'regionSizeThreshold': 24,
             'triangleAreaThreshold': 70.0,
-            'colorMergeThreshold': 0.1,
+            'colorMergeThreshold': 1.1,
+            'mergeSingletonColors': True,
+            'singletonMergeThreshold': 2.5,
             'autoAttachCatalog': True,
         }
         cfg_path = self.data_root / 'level_creator_settings.json'
@@ -1064,6 +1136,10 @@ class LevelCreatorManager:
             try:
                 loaded = json.loads(cfg_path.read_text(encoding='utf-8'))
                 if isinstance(loaded, dict):
+                    # Migrate legacy untouched default 0.1 -> 1.1 when singleton settings were not present yet
+                    if 'mergeSingletonColors' not in loaded and loaded.get('colorMergeThreshold') == 0.1:
+                        loaded = dict(loaded)
+                        loaded['colorMergeThreshold'] = 1.1
                     self.config.update(loaded)
             except (OSError, ValueError):
                 pass
@@ -1099,6 +1175,8 @@ class LevelCreatorManager:
                 'regionSizeThreshold': parsed.region_size_threshold,
                 'triangleAreaThreshold': parsed.triangle_area_threshold,
                 'colorMergeThreshold': parsed.color_merge_threshold,
+                'mergeSingletonColors': parsed.merge_singleton_colors,
+                'singletonMergeThreshold': parsed.singleton_merge_threshold,
             })
             atomic_json(self.data_root / 'level_creator_settings.json', c)
             self.config = c

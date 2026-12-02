@@ -291,6 +291,8 @@ def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
                     result = theme_builder.retry_failed(data)
                 elif path == '/api/theme/repackage':
                     result = theme_builder.repackage()
+                elif path == '/api/theme/rebuild-resources':
+                    result = theme_builder.rebuild_resources(data)
                 elif path == '/api/theme/stop':
                     result = theme_builder.stop()
                 else:

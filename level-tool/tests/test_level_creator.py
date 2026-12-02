@@ -100,6 +100,45 @@ class LevelCreatorTests(unittest.TestCase):
         self.assertEqual(res['colorCount'], 1)
         self.assertGreaterEqual(res['regionCount'], 2)
 
+    def test_singleton_color_merging_and_default_threshold(self):
+        defaults = LevelCreatorSettings()
+        self.assertAlmostEqual(defaults.color_merge_threshold, 1.1)
+        self.assertTrue(defaults.merge_singleton_colors)
+        self.assertAlmostEqual(defaults.singleton_merge_threshold, 2.5)
+
+        # 4 horizontal bands: 2 identical blue, 1 slightly lighter blue (singleton), 1 contrasting red (singleton)
+        w, h = 160, 160
+        color = Image.new('RGBA', (w, h), (255, 255, 255, 255))
+        cdraw = ImageDraw.Draw(color)
+        cdraw.rectangle((0, 0, w - 1, 39), fill=(40, 100, 210, 255))
+        cdraw.rectangle((0, 40, w - 1, 79), fill=(40, 100, 210, 255))
+        cdraw.rectangle((0, 80, w - 1, 119), fill=(72, 130, 230, 255))
+        cdraw.rectangle((0, 120, w - 1, 159), fill=(235, 35, 35, 255))
+
+        line = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        ldraw = ImageDraw.Draw(line)
+        for y in (40, 80, 120):
+            ldraw.line((0, y, w - 1, y), fill=(0, 0, 0, 255), width=4)
+
+        c_png, l_png = png_bytes(color), png_bytes(line)
+
+        no_single_merge = generate_level_bytes(
+            c_png, l_png,
+            LevelCreatorSettings(color_merge_threshold=0.5, merge_singleton_colors=False),
+        )
+        self.assertEqual(no_single_merge['regionCount'], 4)
+        self.assertEqual(no_single_merge['colorCount'], 3)
+        self.assertEqual(no_single_merge['singletonColorCount'], 2)
+
+        with_single_merge = generate_level_bytes(
+            c_png, l_png,
+            LevelCreatorSettings(color_merge_threshold=0.5, merge_singleton_colors=True, singleton_merge_threshold=2.5),
+        )
+        self.assertEqual(with_single_merge['regionCount'], 4)
+        # Lighter blue singleton merges into the 2-region blue group; contrasting red stays distinct!
+        self.assertEqual(with_single_merge['colorCount'], 2)
+        self.assertEqual(with_single_merge['singletonColorCount'], 1)
+
     def test_scan_pairs_and_batch_auto_attach_to_catalog_and_push(self):
         c_bytes, l_bytes = make_donut_pair((120, 120))
         (self.output_dir / 'hero_colored_final.png').write_bytes(c_bytes)

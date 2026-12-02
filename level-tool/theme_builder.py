@@ -98,6 +98,9 @@ def _default_draft() -> dict[str, Any]:
         'priceType': 0,
         'price': 0,
         'lineThreshold': 70,
+        'colorMergeThreshold': 1.1,
+        'mergeSingletonColors': True,
+        'singletonMergeThreshold': 2.5,
         'maxRetries': 2,
     }
 
@@ -105,7 +108,7 @@ def _default_draft() -> dict[str, Any]:
 def _idle_job() -> dict[str, Any]:
     return {
         'status': 'idle',  # idle | running | done | partial | error | cancelled
-        'phase': '',       # generating | packaging | done
+        'phase': '',       # generating | rebuilding | packaging | done
         'themeRaw': '',
         'tag': '',
         'isExistingTheme': False,
@@ -115,6 +118,9 @@ def _idle_job() -> dict[str, Any]:
         'priceType': 0,
         'price': 0,
         'lineThreshold': 70,
+        'colorMergeThreshold': 1.1,
+        'mergeSingletonColors': True,
+        'singletonMergeThreshold': 2.5,
         'maxRetries': 2,
         'total': 0,
         'doneCount': 0,
@@ -263,10 +269,26 @@ class ThemeBatchManager:
                 d['price'] = max(0, int(data.get('price') or 0))
             if 'lineThreshold' in data:
                 d['lineThreshold'] = max(0, min(255, int(data.get('lineThreshold') if data.get('lineThreshold') is not None else 70)))
+            if 'colorMergeThreshold' in data and data.get('colorMergeThreshold') is not None:
+                d['colorMergeThreshold'] = max(0.0, min(20.0, float(data.get('colorMergeThreshold'))))
+            if 'mergeSingletonColors' in data and data.get('mergeSingletonColors') is not None:
+                d['mergeSingletonColors'] = bool(data.get('mergeSingletonColors'))
+            if 'singletonMergeThreshold' in data and data.get('singletonMergeThreshold') is not None:
+                d['singletonMergeThreshold'] = max(0.0, min(20.0, float(data.get('singletonMergeThreshold'))))
             if 'maxRetries' in data:
                 d['maxRetries'] = max(0, min(5, int(data.get('maxRetries') if data.get('maxRetries') is not None else 2)))
             self.draft = d
             self._persist()
+            if self.level_creator is not None and any(k in data for k in ('lineThreshold', 'colorMergeThreshold', 'mergeSingletonColors', 'singletonMergeThreshold')):
+                try:
+                    self.level_creator.save_settings({
+                        'lineThreshold': d['lineThreshold'],
+                        'colorMergeThreshold': d['colorMergeThreshold'],
+                        'mergeSingletonColors': d['mergeSingletonColors'],
+                        'singletonMergeThreshold': d['singletonMergeThreshold'],
+                    })
+                except Exception:
+                    pass
             return self.state()
 
     def _check_ai_ready(self) -> None:
@@ -396,6 +418,7 @@ class ThemeBatchManager:
                     'height': 0,
                     'regionCount': 0,
                     'colorCount': 0,
+                    'singletonColorCount': 0,
                     'bytesSize': 0,
                     'error': '',
                 }
@@ -416,6 +439,9 @@ class ThemeBatchManager:
                 'priceType': int(self.draft.get('priceType', 0) or 0),
                 'price': max(0, int(self.draft.get('price', 0) or 0)),
                 'lineThreshold': int(self.draft.get('lineThreshold', 70)),
+                'colorMergeThreshold': float(self.draft.get('colorMergeThreshold', 1.1)),
+                'mergeSingletonColors': bool(self.draft.get('mergeSingletonColors', True)),
+                'singletonMergeThreshold': float(self.draft.get('singletonMergeThreshold', 2.5)),
                 'maxRetries': int(self.draft.get('maxRetries', 2)),
                 'total': count,
                 'doneCount': 0,
@@ -489,6 +515,150 @@ class ThemeBatchManager:
             self.job['message'] = f'✅ Đã đóng gói & PUSH {push_res["exportedCount"]} tranh + versions.json sang ServerData/Pictures. Sẵn sàng Deploy Hosting!'
             self._persist()
             return self.state()
+
+    def rebuild_resources(self, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Re-generate .bytes & ServerData PUSH for already-exported batch items using updated color merge settings."""
+        with self.lock:
+            if self.job.get('status') == 'running':
+                raise WorkflowError('Tiến trình đang chạy. Hãy chờ hoàn tất trước khi tạo lại .bytes.')
+            if data:
+                self.save_draft(data)
+            items = self.job.get('items') or []
+            rebuildable = [
+                it for it in items
+                if it.get('projectName') and it.get('pictureId')
+                and (self.store.output_dir / f'{it["projectName"]}_colored_final.png').is_file()
+                and (self.store.output_dir / f'{it["projectName"]}_line_final.png').is_file()
+            ]
+            if not rebuildable:
+                raise WorkflowError('Không tìm thấy cặp ảnh xuất (_colored_final & _line_final) nào của lô hiện tại để tạo lại .bytes.')
+
+            self._ensure_catalog_working_loaded()
+            self.cancel_requested = False
+            self.job['lineThreshold'] = int(self.draft.get('lineThreshold', 70))
+            self.job['colorMergeThreshold'] = float(self.draft.get('colorMergeThreshold', 1.1))
+            self.job['mergeSingletonColors'] = bool(self.draft.get('mergeSingletonColors', True))
+            self.job['singletonMergeThreshold'] = float(self.draft.get('singletonMergeThreshold', 2.5))
+            self.job['status'] = 'running'
+            self.job['phase'] = 'rebuilding'
+            self.job['readyToDeploy'] = False
+            self.job['progress'] = 0.05
+            self.job['finishedAt'] = None
+            self.job['message'] = f'♻️ Đang tạo lại .bytes cho {len(rebuildable)} tranh theo ngưỡng màu mới (ColorMerge={self.job["colorMergeThreshold"]:g})…'
+            self._persist()
+
+        threading.Thread(target=self._rebuild_worker, daemon=True).start()
+        return self.state()
+
+    def _rebuild_worker(self) -> None:
+        try:
+            with self.lock:
+                tag = str(self.job.get('tag') or '').strip()
+                display_en = str(self.job.get('displayEn') or '')
+                display_vn = str(self.job.get('displayVn') or '')
+                price_type = int(self.job.get('priceType', 0) or 0)
+                price = max(0, int(self.job.get('price', 0) or 0))
+                lc_base = {}
+                if self.level_creator is not None:
+                    try:
+                        lc_base = dict(self.level_creator.state().get('settings') or {})
+                    except Exception:
+                        lc_base = {}
+                lc_base.update({
+                    'lineThreshold': int(self.job.get('lineThreshold', 70)),
+                    'colorMergeThreshold': float(self.job.get('colorMergeThreshold', 1.1)),
+                    'mergeSingletonColors': bool(self.job.get('mergeSingletonColors', True)),
+                    'singletonMergeThreshold': float(self.job.get('singletonMergeThreshold', 2.5)),
+                })
+                lc_settings = LevelCreatorSettings.from_dict(lc_base)
+                items = self.job.get('items') or []
+
+            targets = [
+                it for it in items
+                if it.get('projectName') and it.get('pictureId')
+                and (self.store.output_dir / f'{it["projectName"]}_colored_final.png').is_file()
+                and (self.store.output_dir / f'{it["projectName"]}_line_final.png').is_file()
+            ]
+            total_t = max(1, len(targets))
+            rebuilt = 0
+
+            for idx, item in enumerate(targets):
+                if self.cancel_requested:
+                    break
+                with self.lock:
+                    item['status'] = 'running'
+                    item['step'] = 'resources'
+                    item['stepLabel'] = 'Đang tạo lại .bytes…'
+                    item['message'] = f'Đang gộp màu & sinh lại {item["pictureId"]}.bytes…'
+                    self.job['progress'] = round((idx / total_t) * 0.9, 4)
+                    self.job['message'] = f'♻️ [{idx + 1}/{total_t}] Đang tạo lại .bytes cho {item["pictureId"]}…'
+                    self._persist()
+
+                res_meta = self._build_picture_resources(
+                    project_name=item['projectName'],
+                    picture_id=item['pictureId'],
+                    tag=tag,
+                    price_type=price_type,
+                    price=price,
+                    lc_settings=lc_settings,
+                )
+                rebuilt += 1
+                with self.lock:
+                    item['status'] = 'done'
+                    item['step'] = 'done'
+                    item['stepLabel'] = 'Đã cập nhật .bytes'
+                    item['width'] = res_meta['width']
+                    item['height'] = res_meta['height']
+                    item['regionCount'] = res_meta['regionCount']
+                    item['colorCount'] = res_meta['colorCount']
+                    item['singletonColorCount'] = res_meta['singletonColorCount']
+                    item['bytesSize'] = res_meta['bytesSize']
+                    item['error'] = ''
+                    item['message'] = (
+                        f'✅ Đã cập nhật {item["pictureId"]} ({res_meta["regionCount"]} vùng · '
+                        f'{res_meta["colorCount"]} màu · {res_meta["singletonColorCount"]} màu lẻ)'
+                    )
+                    self._persist()
+
+            push_res = None
+            if rebuilt > 0 and self.catalog_store.server_data_dir() is not None and not self.cancel_requested:
+                with self.lock:
+                    self.job['phase'] = 'packaging'
+                    self.job['progress'] = 0.96
+                    self.job['message'] = '📦 Đang PUSH .bytes mới & tăng version trong versions.json…'
+                    self._persist()
+                if tag:
+                    self._ensure_tag_translation(tag, display_en, display_vn)
+                push_res = self.catalog_store.push_data(push_library=True, push_daily=True, push_explore=True)
+
+            with self.lock:
+                done_cnt = sum(1 for it in items if it.get('status') == 'done')
+                err_cnt = sum(1 for it in items if it.get('status') == 'error')
+                self.job['doneCount'] = done_cnt
+                self.job['errorCount'] = err_cnt
+                self.job['phase'] = 'done'
+                self.job['finishedAt'] = now()
+                if push_res is not None:
+                    self.job['pushResult'] = push_res
+                    self.job['readyToDeploy'] = True
+                if self.cancel_requested:
+                    self.job['status'] = 'cancelled'
+                    self.job['message'] = '🛑 Đã dừng tạo lại .bytes.'
+                else:
+                    self.job['status'] = 'done' if err_cnt == 0 else 'partial'
+                    self.job['progress'] = 1.0
+                    self.job['message'] = (
+                        f'🎉 Đã tạo lại .bytes & PUSH xong {rebuilt} tranh chủ đề "{tag}" với Color Merge = {self.job["colorMergeThreshold"]:g}! '
+                        f'Nhấn "🚀 Deploy Hosting" để cập nhật lên game.'
+                    )
+                self._persist()
+        except Exception as exc:
+            with self.lock:
+                self.job['status'] = 'error'
+                self.job['phase'] = 'done'
+                self.job['finishedAt'] = now()
+                self.job['message'] = f'❌ Lỗi tạo lại .bytes: {exc}'
+                self._persist()
 
     def stop(self) -> dict[str, Any]:
         active_pid = ''
@@ -567,6 +737,7 @@ class ThemeBatchManager:
             'height': lc_res['height'],
             'regionCount': lc_res['regionCount'],
             'colorCount': lc_res['colorCount'],
+            'singletonColorCount': lc_res.get('singletonColorCount', 0),
             'bytesSize': len(gz_bytes),
         }
 
@@ -580,6 +751,9 @@ class ThemeBatchManager:
                 price_type = int(self.job.get('priceType', 0) or 0)
                 price = max(0, int(self.job.get('price', 0) or 0))
                 line_threshold = int(self.job.get('lineThreshold', 70))
+                color_merge_threshold = float(self.job.get('colorMergeThreshold', 1.1))
+                merge_singleton_colors = bool(self.job.get('mergeSingletonColors', True))
+                singleton_merge_threshold = float(self.job.get('singletonMergeThreshold', 2.5))
                 max_retries = int(self.job.get('maxRetries', 2))
                 total = len(self.job.get('items') or [])
 
@@ -589,7 +763,12 @@ class ThemeBatchManager:
                     lc_base = dict(self.level_creator.state().get('settings') or {})
                 except Exception:
                     lc_base = {}
-            lc_base['lineThreshold'] = line_threshold
+            lc_base.update({
+                'lineThreshold': line_threshold,
+                'colorMergeThreshold': color_merge_threshold,
+                'mergeSingletonColors': merge_singleton_colors,
+                'singletonMergeThreshold': singleton_merge_threshold,
+            })
             lc_settings = LevelCreatorSettings.from_dict(lc_base)
 
             self._ensure_tag_translation(tag, display_en, display_vn)
@@ -749,11 +928,13 @@ class ThemeBatchManager:
                         item['height'] = res_meta['height']
                         item['regionCount'] = res_meta['regionCount']
                         item['colorCount'] = res_meta['colorCount']
+                        item['singletonColorCount'] = res_meta['singletonColorCount']
                         item['bytesSize'] = res_meta['bytesSize']
                         item['error'] = ''
                         item['message'] = (
                             f'✅ Đã tạo {pic_id} ({res_meta["width"]}×{res_meta["height"]} · '
-                            f'{res_meta["regionCount"]} vùng · {res_meta["colorCount"]} màu)'
+                            f'{res_meta["regionCount"]} vùng · {res_meta["colorCount"]} màu'
+                            f' · {res_meta["singletonColorCount"]} màu lẻ)'
                         )
                         self._recompute_progress_locked(0.0)
                         self._persist()

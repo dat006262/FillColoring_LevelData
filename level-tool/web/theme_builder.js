@@ -92,6 +92,9 @@
       priceType: Number(d.priceType || 0),
       price: Math.max(0, Number(d.price || 0)),
       lineThreshold: d.lineThreshold !== undefined ? Number(d.lineThreshold) : 70,
+      colorMergeThreshold: d.colorMergeThreshold !== undefined ? Number(d.colorMergeThreshold) : 1.1,
+      mergeSingletonColors: d.mergeSingletonColors !== undefined ? Boolean(d.mergeSingletonColors) : true,
+      singletonMergeThreshold: d.singletonMergeThreshold !== undefined ? Number(d.singletonMergeThreshold) : 2.5,
       maxRetries: d.maxRetries !== undefined ? Number(d.maxRetries) : 2,
     };
   }
@@ -281,6 +284,65 @@
 
     topGrid.append(themeField, countField);
     cfgBox.append(topGrid);
+
+    // Visible Color Merge & Singleton Color Merge row right on Library tab!
+    const colorCfgRow = el('div', 'tb-color-cfg-row');
+
+    const cmField = el('div', 'tb-field');
+    cmField.append(el('label', '', 'Color Merge Threshold (Gộp màu tương đồng)'));
+    const cmInp = document.createElement('input');
+    cmInp.type = 'number';
+    cmInp.id = 'tb-color-merge';
+    cmInp.min = '0';
+    cmInp.max = '20';
+    cmInp.step = '0.1';
+    cmInp.value = String(formDraft.colorMergeThreshold ?? 1.1);
+    cmInp.onchange = () => {
+      const next = Math.max(0, Math.min(20, Number(cmInp.value ?? 1.1)));
+      cmInp.value = String(next);
+      formDraft.colorMergeThreshold = next;
+      scheduleSaveDraft();
+    };
+    cmField.append(cmInp, el('span', 'cat-meta-text', 'Mặc định 1.1 (~20–45 màu/tranh, giữ nguyên chi tiết bóng đổ).'));
+
+    const singleField = el('div', 'tb-field');
+    singleField.append(el('label', '', 'Gộp màu chỉ có 1 mảng (Singleton Colors)'));
+    const singleInline = el('div', 'tb-single-inline');
+    const singleLbl = el('label', 'tb-focus-toggle');
+    const singleCb = document.createElement('input');
+    singleCb.type = 'checkbox';
+    singleCb.id = 'tb-merge-singletons';
+    singleCb.checked = formDraft.mergeSingletonColors !== false;
+    const singleMaxInp = document.createElement('input');
+    singleMaxInp.type = 'number';
+    singleMaxInp.id = 'tb-singleton-max';
+    singleMaxInp.min = '0';
+    singleMaxInp.max = '20';
+    singleMaxInp.step = '0.1';
+    singleMaxInp.value = String(formDraft.singletonMergeThreshold ?? 2.5);
+    singleMaxInp.disabled = !singleCb.checked;
+    singleMaxInp.title = 'Ngưỡng khoảng cách màu LAB tối đa cho phép gộp màu 1 mảng vào nhóm màu gần nhất';
+
+    singleCb.onchange = () => {
+      formDraft.mergeSingletonColors = singleCb.checked;
+      singleMaxInp.disabled = !singleCb.checked;
+      scheduleSaveDraft();
+    };
+    singleMaxInp.onchange = () => {
+      const next = Math.max(0, Math.min(20, Number(singleMaxInp.value ?? 2.5)));
+      singleMaxInp.value = String(next);
+      formDraft.singletonMergeThreshold = next;
+      scheduleSaveDraft();
+    };
+
+    singleLbl.append(singleCb, el('span', '', 'Tự gom màu 1 mảng vào màu gần nhất'));
+    const maxWrap = el('div', 'tb-single-max-wrap');
+    maxWrap.append(el('span', 'cat-meta-text', 'Ngưỡng tối đa:'), singleMaxInp);
+    singleInline.append(singleLbl, maxWrap);
+    singleField.append(singleInline, el('span', 'cat-meta-text', 'Tránh sinh màu lẻ chỉ có 1 vùng nhỏ (mặc định ngưỡng 2.5).'));
+
+    colorCfgRow.append(cmField, singleField);
+    cfgBox.append(colorCfgRow);
 
     // Optional advanced settings (collapsed by default so main flow stays 3 inputs!)
     const adv = el('details', 'tb-adv-details');
@@ -616,10 +678,11 @@
     }
 
     // Toggle input disabled states when running vs idle
-    ['tb-theme-input', 'tb-count-input', 'tb-disp-en', 'tb-disp-vn', 'tb-price-type', 'tb-line-thresh', 'tb-max-retries'].forEach(id => {
+    ['tb-theme-input', 'tb-count-input', 'tb-color-merge', 'tb-merge-singletons', 'tb-disp-en', 'tb-disp-vn', 'tb-price-type', 'tb-line-thresh', 'tb-max-retries'].forEach(id => {
       const node = $(id);
       if (node) node.disabled = isRunning;
     });
+    if ($('tb-singleton-max')) $('tb-singleton-max').disabled = isRunning || !formDraft.mergeSingletonColors;
     if ($('tb-price-val')) $('tb-price-val').disabled = isRunning || formDraft.priceType === 0;
     document.querySelectorAll('#tb-prompts-list .tb-prompt-input').forEach(ta => {
       ta.disabled = isRunning;
@@ -657,6 +720,18 @@
         if (job.items?.length > 0 && unfinished.length > 0) {
           actBar.append(
             btn(`🔄 Chạy lại ${unfinished.length} tranh chưa xong`, 'cat-btn cat-btn-pull', handleRetryFailed, deployingNow)
+          );
+        }
+
+        const rebuildable = (job.items || []).filter(it => it.projectName && it.pictureId);
+        if (rebuildable.length > 0) {
+          actBar.append(
+            btn(
+              `♻️ Tạo lại .bytes & PUSH theo ngưỡng màu mới (${rebuildable.length} tranh)`,
+              'cat-btn cat-btn-neutral',
+              handleRebuildResources,
+              deployingNow
+            )
           );
         }
       }
@@ -758,8 +833,9 @@
 
       const badges = el('div', 'cat-pic-badges');
       if (it.status === 'done') {
-        badges.append(el('span', 'cat-pill ok', `[v1] ${it.pictureId}`));
-        badges.append(el('span', 'cat-pill dim', `${it.regionCount} vùng · ${it.colorCount} màu`));
+        badges.append(el('span', 'cat-pill ok', `${it.pictureId}`));
+        const singleNote = it.singletonColorCount !== undefined ? ` (${it.singletonColorCount} lẻ)` : '';
+        badges.append(el('span', 'cat-pill dim', `${it.regionCount} vùng · ${it.colorCount} màu${singleNote}`));
       } else if (it.status === 'running') {
         badges.append(el('span', 'cat-pill paid', it.stepLabel || 'Đang chạy…'));
       } else if (it.status === 'error') {
@@ -833,6 +909,25 @@
         prompts: formDraft.prompts.slice(0, formDraft.count).map(p => String(p || '').trim()),
       });
       showToast('🔄 Đang chạy lại các tranh chưa hoàn tất…');
+      updateDynamicUI();
+      schedulePoll();
+    } catch (e) {
+      showToast('❌ ' + e.message);
+    }
+  }
+
+  async function handleRebuildResources() {
+    if (!formDraft) return;
+    lastDeployedUrl = '';
+    try {
+      clearTimeout(draftSaveTimer);
+      tbState = await tbApi('rebuild-resources', {
+        lineThreshold: formDraft.lineThreshold,
+        colorMergeThreshold: formDraft.colorMergeThreshold,
+        mergeSingletonColors: formDraft.mergeSingletonColors,
+        singletonMergeThreshold: formDraft.singletonMergeThreshold,
+      });
+      showToast('♻️ Đang tính lại bảng màu, sinh .bytes mới và PUSH vào ServerData…');
       updateDynamicUI();
       schedulePoll();
     } catch (e) {

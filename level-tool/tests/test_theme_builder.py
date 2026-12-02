@@ -214,6 +214,18 @@ class ThemeBuilderTests(unittest.TestCase):
         cat_json = json.loads((sd / 'catalog.json').read_text(encoding='utf-8'))
         self.assertEqual(len(cat_json['pictures']), 2)
 
+        # Test rebuild_resources with updated color merge threshold (without calling AI again!)
+        ai_calls_before = len(self.fake_ai.origin_prompts)
+        self.theme_mgr.rebuild_resources({
+            'colorMergeThreshold': 3.5,
+            'mergeSingletonColors': True,
+            'singletonMergeThreshold': 4.0,
+        })
+        st_rebuilt = self._wait_theme_done()
+        self.assertEqual(st_rebuilt['job']['status'], 'done', st_rebuilt['job'])
+        self.assertEqual(len(self.fake_ai.origin_prompts), ai_calls_before)
+        self.assertTrue(st_rebuilt['job']['readyToDeploy'])
+
     def test_http_theme_endpoints_and_static_js(self):
         server = make_server(self.store, port=0, catalog=self.catalog, creator=self.creator, theme_builder=self.theme_mgr)
         t = threading.Thread(target=server.serve_forever, daemon=True)
