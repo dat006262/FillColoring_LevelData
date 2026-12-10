@@ -421,6 +421,46 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.wait()['status'], 'error')
         self.assertEqual(generate.call_count, 1)
 
+    def test_service_unavailable_and_overloaded_retry_while_quota_or_safety_skips_wait(self):
+        from browser_bridge import BrowserError
+        self.store.config.update(mode='browser', aistudio_fallback_gemini=True)
+        self.store.browser.status = lambda: {'connected': True}
+        image = png_bytes(artwork('color', (1024, 1024)))
+        retryable_errors = [
+            "AI Studio báo lỗi: Failed to generate content: service is unavailable. Please try again later.",
+            "AI Studio báo lỗi: error\nFailed to generate content: service is unavailable. Please try again later.\nclose",
+            "AI Studio báo lỗi: Model is overloaded, please try again later.",
+        ]
+        for message in retryable_errors:
+            with self.subTest(retryable=message):
+                with patch.object(self.store, '_wait_aistudio_retry') as wait_retry, patch.object(
+                        self.store.browser, 'generate', side_effect=[
+                            BrowserError(message),
+                            (image, {'processor': 'aistudio-browser'}),
+                        ]) as generate:
+                    self.run_stage('origin')
+                wait_retry.assert_called_once_with(self.pid)
+                self.assertEqual(generate.call_count, 2)
+                metadata = self.store.version(self.store.load(self.pid), 'origin')['metadata']
+                self.assertNotIn('fallback_from', metadata)
+                self.assertEqual(len(metadata['aistudio_attempts']), 2)
+        for non_retryable in (
+            "AI Studio báo lỗi: Rate limit exceeded",
+            "AI Studio báo lỗi: Blocked by safety",
+            "AI Studio báo lỗi: Failed to generate",
+        ):
+            with self.subTest(non_retryable=non_retryable):
+                with patch.object(self.store, '_wait_aistudio_retry') as wait_retry, patch.object(
+                        self.store.browser, 'generate', side_effect=[
+                            BrowserError(non_retryable),
+                            (image, {'processor': 'gemini-browser'}),
+                        ]) as generate:
+                    self.run_stage('origin')
+                wait_retry.assert_not_called()
+                self.assertEqual(generate.call_count, 2)
+                metadata = self.store.version(self.store.load(self.pid), 'origin')['metadata']
+                self.assertEqual(metadata['fallback_from'], 'aistudio-browser')
+
     def test_source_change_invalidates_downstream(self):
         self.prepare()
         self.run_stage('finish')

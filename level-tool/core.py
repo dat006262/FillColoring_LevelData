@@ -37,7 +37,13 @@ AISTUDIO_COLOR_PROMPT = 'tô màu tranh sau'
 CANVA_URL = 'https://www.canva.com/design/DAHa8kUkuLo/NKq0irljjr17Cx37SmYEQw/edit'
 GLOBAL_OUTPUT_DIR = Path(__file__).resolve().parent.parent / 'output'
 AISTUDIO_RETRY_DELAY_SECONDS = 60
-AISTUDIO_MODEL_UNAVAILABLE = re.compile(r"model (?:isn't|is not|isn’t) available", re.IGNORECASE)
+AISTUDIO_MODEL_UNAVAILABLE = re.compile(
+    r"model (?:isn't|is not|isn’t) available"
+    r"|service (?:is )?(?:currently |temporarily )?unavailable"
+    r"|(?:model|service|server) (?:is )?(?:currently |temporarily )?(?:unavailable|overloaded)"
+    r"|temporarily unavailable",
+    re.IGNORECASE,
+)
 
 SUFFIX = {
     'origin': 'colored_origin',

@@ -42,43 +42,73 @@
       || list.find(el => el.closest('ms-prompt-input')) || list.at(-1) || null;
   };
 
+  const isExcludedChromeUi = el => !!el?.closest?.('nav, aside, header, .nav-pane, .side-bar, .run-settings, ms-run-settings, #fillcoloring-aistudio-status');
+
+  const cleanButtonText = el => {
+    if (typeof el?.cloneNode === 'function' && typeof el?.querySelectorAll === 'function') {
+      try {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('[aria-hidden="true"], mat-icon, svg, .material-symbols-outlined, .material-symbols-rounded, .material-icons, .google-symbols')
+          .forEach(node => node.remove?.());
+        const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+        if (text) return text;
+      } catch (_) {}
+    }
+    return (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim();
+  };
+
+  const isStopButtonElement = el => {
+    if (!el || isExcludedChromeUi(el)) return false;
+    const aria = (el.getAttribute?.('aria-label') || '').trim().toLowerCase();
+    const clean = cleanButtonText(el).toLowerCase();
+    const raw = label(el).toLowerCase();
+    if (/stop sequence/i.test(raw)) return false;
+    if (/^(?:stop|dừng)(?:\s|$)|stop prompt|stop response|stop generating|cancel/i.test(aria)) return true;
+    if (/^(?:stop|dừng)(?:\s*(?:prompt|response|generating|running|generation))?$/i.test(clean)) return true;
+    if (/^(?:stop|dừng)(?:\s|$)|stop prompt|stop response|stop generating|cancel/i.test(raw)) return true;
+    if (el.classList?.contains('stoppable') || el.closest?.('ms-run-button')?.classList?.contains('stoppable')) return true;
+    const inRunControl = !!(el.closest?.('ms-run-button, .run-button, ms-prompt-input, ms-composer, footer') || el.classList?.contains('run-button'));
+    if (inRunControl && /\b(?:stop|dừng)\b/i.test(clean)) return true;
+    const icons = querySelectorAllDeep('mat-icon, svg, .material-symbols-outlined, .material-symbols-rounded, .material-icons, .google-symbols', el);
+    for (const icon of icons) {
+      const txt = (icon.textContent || '').trim().toLowerCase();
+      if (/^(?:stop|stop_circle|stop_circle_outline|cancel|pause)$/i.test(txt)) return true;
+      const iconName = (icon.getAttribute?.('data-mat-icon-name') || icon.getAttribute?.('aria-label') || '').toLowerCase();
+      if (iconName.includes('stop') || iconName.includes('cancel')) return true;
+    }
+    return false;
+  };
+
   const runButton = () => {
     return buttons().find(el => {
+      if (isExcludedChromeUi(el) || isStopButtonElement(el)) return false;
       const l = label(el).toLowerCase();
-      return /^(?:run|chạy)(?:\s|$)|run prompt/i.test(l) || (el.textContent || '').trim().toLowerCase() === 'run';
+      const clean = cleanButtonText(el).toLowerCase();
+      return /^(?:run|chạy)(?:\s|$)|run prompt/i.test(l) || clean === 'run' || clean === 'chạy';
     });
   };
 
-  const stopButton = () => {
-    return buttons().find(el => {
-      const l = label(el).toLowerCase();
-      if (/^(?:stop|dừng)(?:\s|$)|stop prompt|stop response|stop generating|cancel/i.test(l) || (el.textContent || '').trim().toLowerCase() === 'stop') {
-        return true;
-      }
-      const icons = querySelectorAllDeep('mat-icon, svg', el);
-      for (const icon of icons) {
-        const txt = (icon.textContent || '').trim().toLowerCase();
-        if (txt === 'stop' || txt === 'cancel' || txt === 'pause') return true;
-        const iconName = (icon.getAttribute('data-mat-icon-name') || icon.getAttribute('aria-label') || '').toLowerCase();
-        if (iconName.includes('stop') || iconName.includes('cancel')) return true;
-      }
-      return false;
-    });
-  };
+  const stopButton = () => buttons().find(isStopButtonElement);
 
   const isGeneratingStatus = () => {
     if (stopButton()) return true;
     const spinners = querySelectorAllDeep('mat-progress-spinner, mat-spinner, ms-progress-bar, mat-progress-bar, .spinner, [role="progressbar"], [aria-busy="true"], ms-loading-chunk', document);
-    const active = spinners.find(el => {
-      if (!visible(el)) return false;
-      if (el.closest('nav, aside, header, .nav-pane, .side-bar, #fillcoloring-aistudio-status')) return false;
-      return true;
-    });
+    const active = spinners.find(el => visible(el) && !isExcludedChromeUi(el));
     if (active) return true;
+    const statusNodes = querySelectorAllDeep('[role="status"], ms-thought-chunk, .thinking-progress, .thought-header, ms-run-button', document);
+    const activeStatus = statusNodes.find(el => {
+      if (!visible(el) || isExcludedChromeUi(el)) return false;
+      if (el.closest?.('textarea, [contenteditable="true"], .user-turn, [data-turn-role="user"], [data-role="user"]')) return false;
+      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!txt || txt.length > 200) return false;
+      return /\b(?:thinking|running|generating)\s*(?:\.{3}|…)/i.test(txt)
+        || /^(?:thinking|running|generating|đang suy nghĩ|đang chạy|đang tạo)\s*(?:\.{1,3}|…)?$/i.test(txt);
+    });
+    if (activeStatus) return true;
     const runBtn = runButton();
     if (runBtn) {
       const runTxt = label(runBtn).toLowerCase();
-      if (/running|đang chạy|generating|đang tạo|thinking|đang xử lý/i.test(runTxt) || runBtn.querySelector('mat-spinner, mat-progress-spinner')) {
+      if (/running|đang chạy|generating|đang tạo|thinking|đang xử lý/i.test(runTxt) || runBtn.querySelector?.('mat-spinner, mat-progress-spinner')) {
         return true;
       }
     }
@@ -287,27 +317,53 @@
 
   const AI_STUDIO_ERROR_PATTERNS = [
     /model (?:isn't|is not|isn’t) available[^\n]*/i,
+    /service (?:is )?(?:currently |temporarily )?unavailable[^\n]*/i,
+    /(?:model|service|server) (?:is )?(?:currently |temporarily )?(?:unavailable|overloaded)[^\n]*/i,
     /(?:rate limit|quota exceeded|too many requests|resource has been exhausted|limit reached|you(?:'ve| have) reached[^.\n]{0,120})/i,
-    /(?:model is overloaded|service unavailable|failed to generate|permission denied|blocked by safety|content blocked|violates our policies)/i,
+    /(?:failed to generate|permission denied|blocked by safety|content blocked|violates our policies)/i,
     /(?:cannot generate|unable to generate|can't generate)[^.\n]{0,120}/i,
     /(?:đã đạt (?:đến )?giới hạn|quá nhiều yêu cầu|không thể tạo (?:thêm )?ảnh)[^.\n]{0,120}/i
   ];
 
+  function cleanErrorText(raw) {
+    const lines = String(raw || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    while (lines.length > 1 && /^(?:error|error_outline|warning|report|info)$/i.test(lines[0])) lines.shift();
+    while (lines.length > 1 && /^(?:close|dismiss|đóng)$/i.test(lines[lines.length - 1])) lines.pop();
+    return lines.join(' ').trim();
+  }
+
+  function isGenericFailureText(text) {
+    return /^Failed to generate(?:\s+content)?[.!:]?$/i.test(String(text || '').trim());
+  }
+
   function detectFatalError(previousErrors = new Set()) {
     let genericFailure = null;
-    const candidates = querySelectorAllDeep('[role="alert"], mat-snack-bar-container, .mat-mdc-snack-bar-label, ms-error-chunk, .error-message, .error-banner, ms-chat-turn, ms-model-turn');
+    const candidates = querySelectorAllDeep('[role="alert"], mat-snack-bar-container, .mat-mdc-snack-bar-label, ms-error-chunk, ms-text-chunk, .error-message, .error-banner, ms-chat-turn, ms-model-turn');
     for (const el of candidates) {
       if (previousErrors.has(el) || !visible(el)) continue;
-      if (el.closest?.('textarea, [contenteditable="true"], #fillcoloring-aistudio-status')) continue;
-      const text = (el.innerText || el.textContent || '').trim();
-      if (!text || text.length > 600) continue;
-      if (/^An internal error has occurred\.?$/i.test(text)) continue;
+      if (el.closest?.('textarea, [contenteditable="true"], #fillcoloring-aistudio-status, ms-prompt-input, .user-turn, [data-turn-role="user"], [data-role="user"]')) continue;
+      if (el.matches?.('.user-turn, [data-turn-role="user"], [data-role="user"]')) continue;
+      const raw = (el.innerText || el.textContent || '').trim();
+      if (!raw) continue;
+      const text = cleanErrorText(raw);
+      if (!text || /^An internal error has occurred\.?$/i.test(text)) continue;
+      if (text.length > 600) {
+        const lines = raw.split(/\r?\n/).map(l => cleanErrorText(l)).filter(l => l && l.length <= 400);
+        for (const line of lines) {
+          if (/^An internal error has occurred\.?$/i.test(line)) continue;
+          if (AI_STUDIO_ERROR_PATTERNS.some(pattern => pattern.test(line))) {
+            if (isGenericFailureText(line)) genericFailure = genericFailure || line;
+            else return line;
+          }
+        }
+        continue;
+      }
       for (const pattern of AI_STUDIO_ERROR_PATTERNS) {
         const match = text.match(pattern);
         // Keep the explanation after "Failed to generate" (quota, backend,
         // unsupported options, etc.) instead of discarding the useful cause.
         if (match) {
-          if (/^Failed to generate[.!]?$/i.test(text)) genericFailure = text;
+          if (isGenericFailureText(text)) genericFailure = genericFailure || text;
           else return text;
         }
       }
@@ -483,14 +539,30 @@
     showStatus('Đã nhấn Run. Đang chờ AI Studio khởi động xử lý…');
 
     // Chờ AI Studio bắt đầu tạo ảnh (chuyển sang trạng thái generating)
+    const GENERIC_FATAL_GRACE_MS = 2500;
+    let genericFatalSince = 0;
+    const checkFatalError = () => {
+      const fatal = detectFatalError(previousErrors);
+      if (!fatal) {
+        genericFatalSince = 0;
+        return;
+      }
+      if (!isGenericFailureText(fatal)) {
+        throw new Error('AI Studio báo lỗi: ' + fatal);
+      }
+      if (!genericFatalSince) genericFatalSince = Date.now();
+      if (Date.now() - genericFatalSince >= GENERIC_FATAL_GRACE_MS) {
+        throw new Error('AI Studio báo lỗi: ' + fatal);
+      }
+    };
+
     let generationStarted = false;
     let ctrlEnterRetried = false;
     const startDeadline = Date.now() + 15000;
     while (Date.now() < startDeadline) {
       check();
       if (await retryInternalError(marker, previousErrors)) return;
-      const fatal = detectFatalError(previousErrors);
-      if (fatal) throw new Error('AI Studio báo lỗi: ' + fatal);
+      checkFatalError();
       if (isGeneratingStatus() || getGeneratedImages(beforeRunElements, beforeRunSrcs, beforeModelTurns).length > 0) {
         generationStarted = true;
         break;
@@ -520,8 +592,7 @@
     while (Date.now() < deadline) {
       check();
       if (await retryInternalError(marker, previousErrors)) return;
-      const fatal = detectFatalError(previousErrors);
-      if (fatal) throw new Error('AI Studio báo lỗi: ' + fatal);
+      checkFatalError();
       const generating = isGeneratingStatus();
       const elapsedSec = Math.floor((Date.now() - genStartTime) / 1000);
 

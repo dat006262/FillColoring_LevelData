@@ -107,3 +107,84 @@ test('model unavailable explanation takes priority over a generic failure alert'
   vm.runInContext(source.slice(source.indexOf('  const AI_STUDIO_ERROR_PATTERNS ='), source.indexOf('  async function retryInternalError(')), ctx);
   assert.equal(ctx.detectFatalError(), reason);
 });
+
+test('detectFatalError cleans snackbar icon noise, ignores user turns, and handles long model turns', () => {
+  const userTurn = { innerText: 'Draw a picture of service is unavailable sign', closest: () => null, matches: sel => sel.includes('.user-turn') };
+  const snackbar = { innerText: 'error\nFailed to generate content: service is unavailable. Please try again later.\nclose', closest: () => null };
+  const longTurn = { innerText: 'Model thoughts ' + 'x'.repeat(700) + "\nModel isn't available right now. Please wait a minute and try again.", closest: () => null };
+  const errSnippet = source.slice(source.indexOf('  const AI_STUDIO_ERROR_PATTERNS ='), source.indexOf('  async function retryInternalError('));
+  const ctx1 = { visible: () => true, querySelectorAllDeep: () => [userTurn, snackbar] };
+  vm.createContext(ctx1);
+  vm.runInContext(errSnippet, ctx1);
+  assert.equal(ctx1.detectFatalError(), 'Failed to generate content: service is unavailable. Please try again later.');
+  assert.equal(ctx1.isGenericFailureText('Failed to generate'), true);
+  assert.equal(ctx1.isGenericFailureText('Failed to generate content: service is unavailable.'), false);
+
+  const ctx2 = { visible: () => true, querySelectorAllDeep: () => [userTurn, longTurn] };
+  vm.createContext(ctx2);
+  vm.runInContext(errSnippet, ctx2);
+  assert.equal(ctx2.detectFatalError(), "Model isn't available right now. Please wait a minute and try again.");
+});
+
+test('stopButton and isGeneratingStatus detect AI Studio Stop/Thinking/Running without matching Add stop sequence', () => {
+  const statusSnippet = source.slice(source.indexOf('  const isExcludedChromeUi ='), source.indexOf('  async function message('));
+  const mkBtn = ({ aria = '', title = '', text = '', cleanText = null, icons = [], inAside = false, inRunControl = false, stoppable = false }) => ({
+    textContent: text,
+    innerText: cleanText ?? text,
+    getAttribute: attr => (attr === 'aria-label' ? aria : attr === 'title' ? title : null),
+    closest: sel => {
+      if (inAside && /aside|run-settings/.test(sel)) return {};
+      if (inRunControl && /ms-run-button/.test(sel)) return { classList: { contains: c => stoppable && c === 'stoppable' } };
+      return null;
+    },
+    classList: { contains: c => (stoppable && c === 'stoppable') || (inRunControl && c === 'run-button') },
+    cloneNode: () => ({
+      querySelectorAll: () => [],
+      textContent: cleanText ?? text
+    }),
+    querySelectorAll: () => [],
+    _icons: icons
+  });
+
+  const sidebarStopSeq = mkBtn({ text: 'Add stop sequence', inAside: true });
+  const stopBtnWithRunTitle = mkBtn({
+    title: 'Run (Ctrl + Enter)',
+    text: 'stop_circle Stop',
+    cleanText: 'Stop',
+    icons: [{ textContent: 'stop_circle', getAttribute: () => '' }],
+    inRunControl: true
+  });
+  const idleRunBtn = mkBtn({ aria: 'Run', text: 'Run', cleanText: 'Run', inRunControl: true });
+  const thinkingStatus = { innerText: 'Thinking…\n8:20 PM\n45.9s', closest: () => null };
+  const finishedThought = { innerText: 'Thought for 49.3 seconds', closest: () => null };
+
+  const makeCtx = ({ btns, statusNodes = [] }) => {
+    const ctx = {
+      document: {},
+      visible: () => true,
+      label: el => [el.getAttribute('aria-label'), el.getAttribute('title'), el.textContent].filter(Boolean).join(' ').trim(),
+      buttons: () => btns,
+      querySelectorAllDeep: (sel, root) => {
+        if (root && root._icons) return root._icons;
+        if (sel.includes('[role="status"]')) return statusNodes;
+        return [];
+      }
+    };
+    vm.createContext(ctx);
+    return vm.runInContext(statusSnippet + '\n({ stopButton, runButton, isGeneratingStatus })', ctx);
+  };
+
+  const activeCtx = makeCtx({ btns: [sidebarStopSeq, stopBtnWithRunTitle] });
+  assert.equal(activeCtx.stopButton(), stopBtnWithRunTitle);
+  assert.equal(activeCtx.runButton(), undefined);
+  assert.equal(activeCtx.isGeneratingStatus(), true);
+
+  const thinkingOnlyCtx = makeCtx({ btns: [sidebarStopSeq, idleRunBtn], statusNodes: [thinkingStatus] });
+  assert.equal(thinkingOnlyCtx.stopButton(), undefined);
+  assert.equal(thinkingOnlyCtx.isGeneratingStatus(), true);
+
+  const idleCtx = makeCtx({ btns: [sidebarStopSeq, idleRunBtn], statusNodes: [finishedThought] });
+  assert.equal(idleCtx.stopButton(), undefined);
+  assert.equal(idleCtx.runButton(), idleRunBtn);
+  assert.equal(idleCtx.isGeneratingStatus(), false);
+});

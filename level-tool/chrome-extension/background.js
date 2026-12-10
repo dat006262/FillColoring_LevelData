@@ -157,7 +157,7 @@ async function tick() {
         return;
       }
     }
-    const { task } = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2', 'aistudio-resilient-v3'] });
+    const { task } = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2', 'aistudio-resilient-v3', 'aistudio-resilient-v4'] });
     if (!task) return;
     claimedTask = task;
     const url = new URL(task.url);
@@ -244,14 +244,15 @@ async function dispatch(msg, sender) {
   if (msg.type === 'studio-heartbeat') {
     if (origin !== SERVER || typeof msg.token !== 'string' || msg.token.length < 20) throw new Error('Kết nối không hợp lệ.');
     const forceFocus = msg.forceFocus !== false;
-    await chrome.storage.session.set({
-      connection: { token: msg.token },
+    const existing = await context();
+    const update = {
       lastStudioTab: Date.now(),
       studioWindowId: sender.tab?.windowId,
       forceFocus
-    });
+    };
     // Do not overwrite a refreshed token with one from an old Studio tab.
-    if (!(await context()).connection) await reconnect();
+    if (!existing.connection) update.connection = { token: msg.token };
+    await chrome.storage.session.set(update);
     await tick();
     return { ok: true, forceFocus };
   }

@@ -249,3 +249,13 @@ test('imageData rejects untrusted hosts, non-https URLs, and non-image HTML payl
     /Trang chưa trả về file ảnh hợp lệ \(text\/html; charset=utf-8 từ lh3\.ggpht\.com\)/
   );
 });
+
+test('studio-heartbeat from an old Studio tab does not overwrite a refreshed connection token', async () => {
+  const { sandbox, state } = worker(async () => ({ ok: true, json: async () => ({ task: null }) }));
+  delete state.active;
+  state.connection = { token: 'fresh-refreshed-token-1234567890' };
+  const studioSender = { id: 'extension', tab: { id: 3, windowId: 12 }, url: 'http://127.0.0.1:8765/' };
+  await sandbox.dispatch({ type: 'studio-heartbeat', token: 'stale-old-tab-token-0000000000', forceFocus: true }, studioSender);
+  assert.equal(state.connection.token, 'fresh-refreshed-token-1234567890');
+  assert.equal(state.studioWindowId, 12);
+});
