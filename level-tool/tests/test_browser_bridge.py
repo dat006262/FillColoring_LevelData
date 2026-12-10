@@ -156,6 +156,28 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(origin_url('https://aistudio.google.com/prompts/saved'),
                          'https://aistudio.google.com/prompts/saved')
 
+    def test_origin_allows_gemini_fallback_url_with_empty_payload(self):
+        def generate():
+            self.results.append(self.bridge.generate('p-fb', 'origin', 'new', 'draw a robot', self.raw,
+                'https://gemini.google.com/u/2/app', '', lambda _: None))
+        thread = threading.Thread(target=generate)
+        thread.start()
+        try:
+            task = None
+            for _ in range(100):
+                task = self.bridge.poll(AGENT)
+                if task: break
+                time.sleep(.01)
+            self.assertIsNotNone(task)
+            self.assertEqual(task['image'], '')
+            self.assertEqual(task['url'], 'https://gemini.google.com/u/2/app')
+            self.bridge.report(task['id'], task['lease'], AGENT, image=base64.b64encode(self.raw).decode())
+        finally:
+            self.bridge.cancel('p-fb')
+            thread.join(4)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.results[0][0], self.raw)
+
     def test_timeout_does_not_reissue(self):
         self.bridge.timeout=.1
         thread=self.start();task=self.bridge.poll(AGENT);thread.join(3)

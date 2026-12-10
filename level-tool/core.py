@@ -221,6 +221,7 @@ class Store:
                        'aistudio_origin_url': 'https://aistudio.google.com/u/2/prompts/new_chat',
                        'mode': 'browser', 'browser_url': 'https://gemini.google.com/u/2/app',
                        'aistudio_url': 'https://aistudio.google.com/u/2/prompts/1wN9BKl3arwh3KcwLRU01EaNeB7JoSw7o',
+                       'aistudio_fallback_gemini': True,
                        'canva_url': CANVA_URL,
                        'browser_email': 'mongnangthoi@gmail.com'}
         self.key = os.environ.get('GEMINI_API_KEY', '')
@@ -267,6 +268,8 @@ class Store:
                         raise WorkflowError(str(exc)) from None
                 else:
                     candidate['aistudio_url'] = ''
+            if 'aistudio_fallback_gemini' in data:
+                candidate['aistudio_fallback_gemini'] = bool(data['aistudio_fallback_gemini'])
             if 'canva_url' in data:
                 val = str(data['canva_url']).strip()
                 if val:
@@ -586,9 +589,37 @@ class Store:
                             with self.lock:
                                 self.jobs[pid]['message'] = message
                         in_bytes = png_bytes(white_rgb(source)) if source else b''
-                        raw, metadata = self.browser.generate(
-                            pid, stage, project['name'], prompt, in_bytes,
-                            target_url, config['browser_email'], progress)
+                        try:
+                            raw, metadata = self.browser.generate(
+                                pid, stage, project['name'], prompt, in_bytes,
+                                target_url, config['browser_email'], progress)
+                        except BrowserError as ai_err:
+                            err_text = str(ai_err)
+                            with self.lock:
+                                job_cancelled = bool(self.jobs.get(pid, {}).get('cancelled'))
+                            is_aistudio_target = 'aistudio.google.com' in str(target_url or '')
+                            is_cancel_err = job_cancelled or ('Đã hủy' in err_text) or ('Đã dừng' in err_text)
+                            fallback_url = config.get('browser_url', 'https://gemini.google.com/app')
+                            can_fallback = (
+                                is_aistudio_target
+                                and config.get('aistudio_fallback_gemini', True)
+                                and not is_cancel_err
+                                and stage in ('origin', 'color')
+                                and bool(fallback_url)
+                                and self.browser.status()['connected']
+                            )
+                            if not can_fallback:
+                                raise
+                            fallback_prompt = config.get('color_prompt', COLOR_PROMPT) if stage == 'color' else prompt
+                            with self.lock:
+                                self.jobs[pid]['message'] = f'⚠️ AI Studio gặp lỗi ({err_text}). Đang tự chuyển sang Gemini Web dự phòng…'
+                            raw, metadata = self.browser.generate(
+                                pid, stage, project['name'], fallback_prompt, in_bytes,
+                                fallback_url, config['browser_email'], progress)
+                            prompt = fallback_prompt
+                            metadata = dict(metadata or {})
+                            metadata['fallback_from'] = 'aistudio-browser'
+                            metadata['aistudio_error'] = err_text[:300]
                     else:
                         if act == 'canva-line' and isinstance(self.client, Gemini):
                             raise WorkflowError('Canva chỉ chạy qua tiện ích Chrome (chế độ browser).')

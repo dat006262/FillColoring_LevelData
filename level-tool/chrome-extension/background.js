@@ -157,7 +157,7 @@ async function tick() {
         return;
       }
     }
-    const { task } = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2'] });
+    const { task } = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2', 'aistudio-resilient-v3'] });
     if (!task) return;
     claimedTask = task;
     const url = new URL(task.url);

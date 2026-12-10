@@ -55,3 +55,33 @@ test('welcome popup appearing during ten-second wait is dismissed', async () => 
   assert.equal(clicks, 1);
   assert.ok(now >= 10000);
 });
+
+test('detectFatalError catches new quota/safety/overload errors and ignores previous or internal errors', () => {
+  const errHelpers = source.slice(source.indexOf('  const AI_STUDIO_ERROR_PATTERNS ='), source.indexOf('  async function retryInternalError('));
+  const oldEl = { innerText: 'Rate limit exceeded', closest: () => null };
+  const internalEl = { innerText: 'An internal error has occurred.', closest: () => null };
+  const newEl = { innerText: 'Model is overloaded, please try again later.', closest: () => null };
+  const ctx = {
+    visible: () => true,
+    querySelectorAllDeep: () => [oldEl, internalEl, newEl]
+  };
+  vm.createContext(ctx);
+  vm.runInContext(errHelpers, ctx);
+  assert.match(ctx.detectFatalError(new Set([oldEl])), /model is overloaded/i);
+  assert.equal(ctx.detectFatalError(new Set([oldEl, newEl])), null);
+});
+
+test('dismissBlockingDialogsOnce closes late Welcome dialog immediately', () => {
+  const errHelpers = source.slice(source.indexOf('  const AI_STUDIO_ERROR_PATTERNS ='), source.indexOf('  async function retryInternalError('));
+  let clicked = 0;
+  const btn = { disabled: false, innerText: 'Continue', getAttribute: () => null, click() { clicked++; } };
+  const dialog = { innerText: 'Welcome to AI Studio' };
+  const ctx = {
+    visible: () => true,
+    querySelectorAllDeep: (_sel, root) => (root ? [btn] : [dialog])
+  };
+  vm.createContext(ctx);
+  vm.runInContext(errHelpers, ctx);
+  ctx.dismissBlockingDialogsOnce();
+  assert.equal(clicked, 1);
+});

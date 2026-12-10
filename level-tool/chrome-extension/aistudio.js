@@ -68,17 +68,17 @@
 
   const isGeneratingStatus = () => {
     if (stopButton()) return true;
-    const spinners = querySelectorAllDeep('mat-progress-spinner, mat-spinner, ms-progress-bar, mat-progress-bar, .spinner, [role="progressbar"], ms-loading-chunk', document);
+    const spinners = querySelectorAllDeep('mat-progress-spinner, mat-spinner, ms-progress-bar, mat-progress-bar, .spinner, [role="progressbar"], [aria-busy="true"], ms-loading-chunk', document);
     const active = spinners.find(el => {
       if (!visible(el)) return false;
-      if (el.closest('nav, aside, header, .nav-pane, .side-bar')) return false;
+      if (el.closest('nav, aside, header, .nav-pane, .side-bar, #fillcoloring-aistudio-status')) return false;
       return true;
     });
     if (active) return true;
     const runBtn = runButton();
     if (runBtn) {
       const runTxt = label(runBtn).toLowerCase();
-      if (/running|đang chạy|generating|đang tạo/i.test(runTxt) || runBtn.querySelector('mat-spinner, mat-progress-spinner')) {
+      if (/running|đang chạy|generating|đang tạo|thinking|đang xử lý/i.test(runTxt) || runBtn.querySelector('mat-spinner, mat-progress-spinner')) {
         return true;
       }
     }
@@ -285,6 +285,52 @@
     });
   }
 
+  const AI_STUDIO_ERROR_PATTERNS = [
+    /(?:rate limit|quota exceeded|too many requests|resource has been exhausted|limit reached|you(?:'ve| have) reached[^.\n]{0,120})/i,
+    /(?:model is overloaded|service unavailable|failed to generate|permission denied|blocked by safety|content blocked|violates our policies)/i,
+    /(?:cannot generate|unable to generate|can't generate)[^.\n]{0,120}/i,
+    /(?:đã đạt (?:đến )?giới hạn|quá nhiều yêu cầu|không thể tạo (?:thêm )?ảnh)[^.\n]{0,120}/i
+  ];
+
+  function detectFatalError(previousErrors = new Set()) {
+    const candidates = querySelectorAllDeep('[role="alert"], mat-snack-bar-container, .mat-mdc-snack-bar-label, ms-error-chunk, .error-message, .error-banner, ms-chat-turn, ms-model-turn');
+    for (const el of candidates) {
+      if (previousErrors.has(el) || !visible(el)) continue;
+      if (el.closest?.('textarea, [contenteditable="true"], #fillcoloring-aistudio-status')) continue;
+      const text = (el.innerText || el.textContent || '').trim();
+      if (!text || text.length > 600) continue;
+      if (/^An internal error has occurred\.?$/i.test(text)) continue;
+      for (const pattern of AI_STUDIO_ERROR_PATTERNS) {
+        const match = text.match(pattern);
+        if (match) return match[0].trim();
+      }
+    }
+    return null;
+  }
+
+  function dismissBlockingDialogsOnce() {
+    const dialogs = querySelectorAllDeep('[role="dialog"], dialog, mat-dialog-container, .cdk-overlay-pane')
+      .filter(el => visible(el) && /Welcome to AI Studio|Terms of Service|What's new/i.test(el.innerText || el.textContent || ''));
+    for (const dialog of dialogs) {
+      const btn = querySelectorAllDeep('button, [role="button"]', dialog).find(el =>
+        visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
+        /^(Continue|Tiếp tục|Got it|Dismiss|Close|Đóng)$/i.test((el.innerText || el.textContent || '').trim()));
+      if (btn) {
+        try { btn.click(); } catch (_) {}
+      }
+    }
+  }
+
+  function triggerCtrlEnter(target) {
+    if (!target) return;
+    try {
+      target.focus();
+      const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, ctrlKey: true, bubbles: true, cancelable: true };
+      target.dispatchEvent(new KeyboardEvent('keydown', opts));
+      target.dispatchEvent(new KeyboardEvent('keyup', opts));
+    } catch (_) {}
+  }
+
   async function retryInternalError(marker, previousErrors = new Set()) {
     check();
     const internalError = querySelectorAllDeep('*').some(el =>
@@ -356,15 +402,18 @@
     await dismissWelcomePopup();
     await verifyAccount();
 
-    showStatus('Đang chờ ô nhập AI Studio, tối đa 120 giây...');
+    showStatus('Đang chờ ô nhập AI Studio, tối đa 75 giây...');
     try {
-      await waitFor(editor, 120, 'Chưa thấy ô nhập AI Studio sau 120 giây.');
+      await waitFor(() => {
+        dismissBlockingDialogsOnce();
+        return editor();
+      }, 75, 'Chưa thấy ô nhập AI Studio sau 75 giây.');
     } catch (error) {
       check();
       showStatus('Ô nhập chưa sẵn sàng. Đang mở tab mới để thử lại bước hiện tại...');
       const retry = await message('aistudio-reopen');
       if (retry?.retried) return;
-      throw new Error('Đã mở lại AI Studio và chờ thêm 120 giây nhưng vẫn chưa thấy ô nhập. Kiểm tra đăng nhập trong tab AI Studio.');
+      throw new Error('Đã mở lại AI Studio và chờ thêm 75 giây nhưng vẫn chưa thấy ô nhập. Kiểm tra đăng nhập trong tab AI Studio.');
     }
 
     if (task.stage !== 'origin' && task.image) {
@@ -383,12 +432,14 @@
     if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {
       box.value = task.prompt;
       box.dispatchEvent(new Event('input', { bubbles: true }));
+      box.dispatchEvent(new Event('change', { bubbles: true }));
     } else {
       document.execCommand('selectAll', false, null);
       document.execCommand('insertText', false, task.prompt);
       if (!box.textContent.includes(task.prompt.slice(0, 30))) {
         box.textContent = task.prompt;
         box.dispatchEvent(new Event('input', { bubbles: true }));
+        box.dispatchEvent(new Event('change', { bubbles: true }));
       }
     }
 
@@ -397,10 +448,13 @@
       return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' ? b : null;
     }, 40, 'Nút Run chưa sẵn sàng; ảnh có thể chưa tải xong.');
 
-    // Ghi lại toàn bộ ảnh và lượt chat ĐANG CÓ TRƯỚC KHI BẤM RUN
-    // Tuyệt đối không lấy nhầm ảnh của các lượt tạo trước đó
-    const previousErrors = new Set(querySelectorAllDeep('*').filter(el =>
-      /^An internal error has occurred\.?$/i.test((el.innerText || el.textContent || '').trim())));
+    // Ghi lại toàn bộ ảnh, lượt chat và thông báo lỗi ĐANG CÓ TRƯỚC KHI BẤM RUN
+    // Tuyệt đối không lấy nhầm ảnh hoặc lỗi của các lượt tạo trước đó
+    const previousErrors = new Set(querySelectorAllDeep('*').filter(el => {
+      const txt = (el.innerText || el.textContent || '').trim();
+      return /^An internal error has occurred\.?$/i.test(txt) ||
+        AI_STUDIO_ERROR_PATTERNS.some(pattern => pattern.test(txt));
+    }));
     const beforeRunElements = new Set(querySelectorAllDeep('img'));
     const beforeRunSrcs = new Set(querySelectorAllDeep('img').map(img => img.currentSrc || img.src).filter(Boolean));
     const beforeModelTurns = new Set(querySelectorAllDeep('ms-chat-turn, ms-model-turn, .model-turn, [data-role="model"], [data-turn-role="model"], ms-chunk-renderer'));
@@ -423,13 +477,26 @@
 
     // Chờ AI Studio bắt đầu tạo ảnh (chuyển sang trạng thái generating)
     let generationStarted = false;
+    let ctrlEnterRetried = false;
     const startDeadline = Date.now() + 15000;
     while (Date.now() < startDeadline) {
       check();
       if (await retryInternalError(marker, previousErrors)) return;
-      if (isGeneratingStatus()) {
+      const fatal = detectFatalError(previousErrors);
+      if (fatal) throw new Error('AI Studio báo lỗi: ' + fatal);
+      if (isGeneratingStatus() || getGeneratedImages(beforeRunElements, beforeRunSrcs, beforeModelTurns).length > 0) {
         generationStarted = true;
         break;
+      }
+      if (!ctrlEnterRetried && Date.now() > startDeadline - 5000) {
+        const currentBox = editor();
+        const currentText = (currentBox?.value ?? currentBox?.textContent ?? '').trim();
+        const currentRun = runButton();
+        if (currentText && currentRun && !currentRun.disabled && currentRun.getAttribute('aria-disabled') !== 'true') {
+          ctrlEnterRetried = true;
+          showStatus('Nút Run chưa kích hoạt; thử gửi phím tắt Ctrl+Enter…');
+          triggerCtrlEnter(currentBox);
+        }
       }
       await sleep(400);
     }
@@ -438,17 +505,22 @@
 
     // Chờ tạo ảnh: TUYỆT ĐỐI không lấy ảnh khi isGeneratingStatus() vẫn đang chạy!
     let stable = '', stableAt = 0, result = null;
-    const deadline = Date.now() + 12 * 60 * 1000;
+    let idleAfterGenSince = 0;
+    const maxWaitMs = 210 * 1000; // 3.5 phút thay vì treo 12 phút
+    const deadline = Date.now() + maxWaitMs;
     const genStartTime = Date.now();
 
     while (Date.now() < deadline) {
       check();
       if (await retryInternalError(marker, previousErrors)) return;
+      const fatal = detectFatalError(previousErrors);
+      if (fatal) throw new Error('AI Studio báo lỗi: ' + fatal);
       const generating = isGeneratingStatus();
       const elapsedSec = Math.floor((Date.now() - genStartTime) / 1000);
 
       if (generating) {
         generationStarted = true;
+        idleAfterGenSince = 0;
         showStatus(`AI Studio đang tạo ảnh… (${elapsedSec}s)`);
         stable = '';
         stableAt = 0;
@@ -464,6 +536,7 @@
           const candidate = candidates.at(-1);
 
           if (candidate && candidate.complete && candidate.naturalWidth >= 200 && candidate.naturalHeight >= 200) {
+            idleAfterGenSince = 0;
             const src = candidate.currentSrc || candidate.src;
             if (stable !== src) {
               stable = src;
@@ -477,6 +550,12 @@
           } else {
             stable = '';
             stableAt = 0;
+            if (generationStarted) {
+              if (!idleAfterGenSince) idleAfterGenSince = Date.now();
+              if (Date.now() - idleAfterGenSince >= 45000) {
+                throw new Error('AI Studio đã chạy xong nhưng không xuất ảnh sau 45 giây (có thể trả chữ hoặc bị chặn).');
+              }
+            }
           }
         }
       }
@@ -484,7 +563,7 @@
     }
 
     if (!result && await retryInternalError(marker, previousErrors)) return;
-    if (!result) throw new Error('AI Studio chưa trả về ảnh sau 12 phút. Xem tab AI Studio.');
+    if (!result) throw new Error('AI Studio chưa trả về ảnh sau 3.5 phút. Xem tab AI Studio hoặc để hệ thống chuyển sang Gemini Web.');
 
     showStatus('Đang đưa ảnh kết quả về Studio…');
     clearInterval(heartbeat);

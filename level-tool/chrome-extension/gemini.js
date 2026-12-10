@@ -309,8 +309,8 @@
     await verifyAccount();
     await waitFor(editor, 40, 'Chưa thấy ô nhập Gemini. Hãy hoàn tất đăng nhập hoặc thông báo mở đầu trong tab.');
     if (responseRoots().length) throw new Error('Tab không phải cuộc trò chuyện mới. Chưa gửi ảnh để tránh trộn hội thoại.');
-    if (task.stage !== 'theme-prompts') {
-      showStatus('Đang tải ảnh line vào Gemini…');
+    if (task.stage !== 'theme-prompts' && task.stage !== 'origin' && task.image) {
+      showStatus(task.stage === 'patch' ? 'Đang tải ảnh line vào Gemini…' : 'Đang tải ảnh vào Gemini…');
       await attach();
     }
     check();
@@ -356,8 +356,8 @@
       }
       throw new Error('Hết thời gian chờ danh sách prompt Gemini. Hãy kiểm tra tab Gemini.');
     }
-    showStatus(task.stage === 'patch' ? 'Gemini đang vá nét…' : 'Gemini đang tô màu…');
-    const waitLabel = task.stage === 'patch' ? 'Gemini đang vá nét…' : 'Gemini đang tô màu…';
+    showStatus(task.stage === 'patch' ? 'Gemini đang vá nét…' : task.stage === 'origin' ? 'Gemini đang tạo tranh màu gốc…' : 'Gemini đang tô màu…');
+    const waitLabel = task.stage === 'patch' ? 'Gemini đang vá nét…' : task.stage === 'origin' ? 'Gemini đang tạo tranh màu gốc…' : 'Gemini đang tô màu…';
     let stable = '', stableAt = 0, result = null;
     const deadline = Date.now() + 12 * 60 * 1000;
     while (Date.now() < deadline) {

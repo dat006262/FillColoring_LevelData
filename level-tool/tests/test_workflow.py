@@ -276,6 +276,72 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(generate.call_args.args[5], color)
             self.assertTrue(generate.call_args.args[4])
 
+    def test_aistudio_automatically_falls_back_to_gemini_web_for_origin_and_color(self):
+        from browser_bridge import BrowserError
+        self.store.save_settings({
+            'mode': 'browser',
+            'browser_url': 'https://gemini.google.com/u/2/app',
+            'aistudio_origin_url': 'https://aistudio.google.com/u/2/prompts/origin-chat',
+            'aistudio_url': 'https://aistudio.google.com/u/2/prompts/color-chat',
+            'aistudio_fallback_gemini': True,
+        })
+        self.store.browser.status = lambda: {'connected': True, 'pending': 0, 'capabilities': ['theme-prompts']}
+
+        # Step 1 (origin): AI Studio fails -> automatically falls back to Gemini Web with empty image
+        origin_calls = []
+        def fake_origin_gen(*args):
+            origin_calls.append(args)
+            if 'aistudio.google.com' in args[5]:
+                raise BrowserError('AI Studio chưa trả về ảnh sau 3.5 phút.')
+            return png_bytes(artwork('color', (1024, 1024))), {'processor': 'gemini-browser'}
+        with patch.object(self.store.browser, 'generate', side_effect=fake_origin_gen):
+            self.run_stage('origin')
+        self.assertEqual(len(origin_calls), 2)
+        self.assertIn('aistudio.google.com', origin_calls[0][5])
+        self.assertEqual(origin_calls[1][5], 'https://gemini.google.com/u/2/app')
+        self.assertEqual(origin_calls[1][4], b'')
+        p = self.store.load(self.pid)
+        rec = self.store.version(p, 'origin')
+        self.assertEqual(rec['metadata']['fallback_from'], 'aistudio-browser')
+
+        # Step 4 (color-aistudio): AI Studio rate limit -> automatically falls back to Gemini Web using color_prompt
+        self.store.import_version(self.pid, 'source', self.raw)
+        self.store.import_version(self.pid, 'patch', self.raw)
+        self.store.approve(self.pid, 'patch')
+        color_calls = []
+        def fake_color_gen(*args):
+            color_calls.append(args)
+            if 'aistudio.google.com' in args[5]:
+                raise BrowserError('AI Studio báo lỗi: rate limit exceeded')
+            return png_bytes(artwork('color')), {'processor': 'gemini-browser'}
+        with patch.object(self.store.browser, 'generate', side_effect=fake_color_gen):
+            self.run_stage('color-aistudio')
+        self.assertEqual(len(color_calls), 2)
+        self.assertEqual(color_calls[1][5], 'https://gemini.google.com/u/2/app')
+        self.assertEqual(color_calls[1][3], self.store.config['color_prompt'])
+        self.assertTrue(color_calls[1][4])
+
+        # User cancellation must NEVER trigger fallback
+        cancel_calls = []
+        def fake_cancel(*args):
+            cancel_calls.append(args)
+            raise BrowserError('Đã hủy chờ trình duyệt.')
+        with patch.object(self.store.browser, 'generate', side_effect=fake_cancel):
+            self.store.run(self.pid, 'origin')
+            self.assertEqual(self.wait()['status'], 'error')
+        self.assertEqual(len(cancel_calls), 1)
+
+        # Disabling aistudio_fallback_gemini stops on AI Studio error without calling Gemini
+        self.store.save_settings({'aistudio_fallback_gemini': False})
+        no_fb_calls = []
+        def fake_fail(*args):
+            no_fb_calls.append(args)
+            raise BrowserError('AI Studio lỗi thử nghiệm')
+        with patch.object(self.store.browser, 'generate', side_effect=fake_fail):
+            self.store.run(self.pid, 'origin')
+            self.assertEqual(self.wait()['status'], 'error')
+        self.assertEqual(len(no_fb_calls), 1)
+
     def test_source_change_invalidates_downstream(self):
         self.prepare()
         self.run_stage('finish')

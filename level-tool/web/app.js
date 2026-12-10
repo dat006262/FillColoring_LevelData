@@ -269,6 +269,11 @@ for(const id of Object.keys(settingFields)) {
 $('remember-key').addEventListener('change',()=>{
   persistSettings({remember:$('remember-key').checked,api_key:$('api-key').value.trim()}).catch(()=>{});
 });
+if ($('aistudio-fallback-gemini')) {
+  $('aistudio-fallback-gemini').addEventListener('change',()=>{
+    persistSettings({aistudio_fallback_gemini:$('aistudio-fallback-gemini').checked}).catch(()=>{});
+  });
+}
 $('api-key').addEventListener('change',()=>{
   persistSettings({api_key:$('api-key').value.trim(),remember:$('remember-key').checked}).catch(()=>{});
 });
@@ -285,6 +290,7 @@ async function showSettings(){
   $('browser-url').value=s.browser_url||'https://gemini.google.com/u/2/app';
   $('aistudio-origin-url').value=s.aistudio_origin_url||'https://aistudio.google.com/u/2/prompts/new_chat';
   $('aistudio-url').value=s.aistudio_url||'https://aistudio.google.com/u/2/prompts/1wN9BKl3arwh3KcwLRU01EaNeB7JoSw7o';
+  if ($('aistudio-fallback-gemini')) $('aistudio-fallback-gemini').checked = s.aistudio_fallback_gemini !== false;
   $('browser-email').value=s.browser_email||'mongnangthoi@gmail.com';
   if ($('setting-force-focus')) $('setting-force-focus').checked = localStorage.getItem('force-focus') !== 'false';
   modeFields();
@@ -593,6 +599,7 @@ $('settings-form').onsubmit=async e=>{
       browser_url:$('browser-url').value,
       aistudio_origin_url:$('aistudio-origin-url').value,
       aistudio_url:$('aistudio-url').value,
+      aistudio_fallback_gemini:$('aistudio-fallback-gemini') ? $('aistudio-fallback-gemini').checked : true,
       browser_email:$('browser-email').value,
       api_key:$('api-key').value,
       remember:$('remember-key').checked,

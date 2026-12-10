@@ -141,7 +141,10 @@ class BrowserBridge:
     def generate(self, project_id, stage, name, prompt, png, url, email, progress):
         if stage == 'origin':
             png = b''
-            url = origin_url(url)
+            checked = gemini_url(url)
+            if urlparse(checked).netloc not in ('aistudio.google.com', 'gemini.google.com'):
+                raise BrowserError('Bước 1 cần URL Google AI Studio hoặc Gemini.')
+            url = checked
         with self.lock:
             task_id = secrets.token_hex(12)
             request = {'payload': {'id': task_id, 'lease': secrets.token_urlsafe(24),
