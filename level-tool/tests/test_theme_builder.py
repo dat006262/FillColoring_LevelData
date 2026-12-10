@@ -91,6 +91,16 @@ class ThemeBuilderTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_ads_price_type_survives_draft_save_and_reload(self):
+        self.theme_mgr.save_draft({'priceType': 3, 'price': 0})
+        self.assertEqual(self.theme_mgr.draft['priceType'], 3)
+        fresh = ThemeBatchManager(
+            self.data_dir, store=self.store, catalog_store=self.catalog,
+            level_creator=self.creator,
+        )
+        self.assertEqual(fresh.draft['priceType'], 3)
+        self.assertEqual(fresh.draft['price'], 0)
+
     def _wait_theme_done(self, timeout=25.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:

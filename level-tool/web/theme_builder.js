@@ -371,7 +371,7 @@
 
     const ptSel = document.createElement('select');
     ptSel.id = 'tb-price-type';
-    [[0, 'Free (Miễn phí)'], [1, 'Diamond'], [2, 'Gold']].forEach(([v, lbl]) => {
+    [[0, 'Free (Miễn phí)'], [1, 'Diamond'], [2, 'Gold'], [3, 'Ads']].forEach(([v, lbl]) => {
       const o = document.createElement('option');
       o.value = String(v);
       o.textContent = lbl;

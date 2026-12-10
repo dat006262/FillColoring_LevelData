@@ -123,9 +123,12 @@ class CatalogTests(unittest.TestCase):
         lib = self.catalog.state()['library']
         lib[0]['id'] = 'animal_99_bytes'
         lib[0]['name'] = 'Fox 99'
+        lib[0]['priceType'] = 3
+        lib[0]['price'] = 0
         tag_trans = [{'tag': 'animal', 'translations': [{'lang': 'EN', 'text': 'Animals'}, {'lang': 'VN', 'text': 'Động vật'}]}]
         self.catalog.save_library(lib, renames=[{'from': 'fox_bytes', 'to': 'animal_99_bytes'}], tag_translations=tag_trans)
         self.assertTrue(self.catalog.state()['library'][0]['hasColor'])
+        self.assertEqual(self.catalog.state()['library'][0]['priceType'], 3)
         self.assertEqual(self.catalog.state()['tagTranslations'][0]['translations'][1]['text'], 'Động vật')
 
         # Upload .bytes only for animal_99_bytes (pending_bytes stays without FileByte)
@@ -153,7 +156,7 @@ class CatalogTests(unittest.TestCase):
                     'description': 'Mô tả',
                     'descriptionTranslations': [{'lang': 'EN', 'text': 'Cute animals'}],
                     'coverPictureId': '',
-                    'pictures': [{'id': 'animal_99_bytes'}],
+                    'pictures': [{'id': 'animal_99_bytes', 'priceType': 3, 'price': 0}],
                 }],
             }]
         })
@@ -184,6 +187,9 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(ver_json['pictures'], [{'id': 'animal_99_bytes', 'version': 1}])
 
         entry0 = cat_json['pictures'][0]
+        self.assertEqual(entry0['priceType'], 3)
+        self.assertEqual(entry0['price'], 0)
+        self.assertEqual(cat_json['explore']['sections'][0]['albums'][0]['pictures'][0]['priceType'], 3)
         self.assertEqual(entry0['version'], 1)
         self.assertTrue(entry0['regions']['path'].startswith('pictures/animal_99_bytes/regions_v1_'))
         self.assertTrue(entry0['color']['path'].startswith('pictures/animal_99_bytes/color_v1_'))
@@ -213,6 +219,8 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(f_state['library']), 1)
         self.assertEqual(f_state['library'][0]['id'], 'animal_99_bytes')
         self.assertEqual(f_state['library'][0]['version'], 1)
+        self.assertEqual(f_state['library'][0]['priceType'], 3)
+        self.assertEqual(f_state['explore']['sections'][0]['albums'][0]['pictures'][0]['priceType'], 3)
         self.assertEqual(f_state['tagTranslations'][0]['translations'][1]['text'], 'Động vật')
         self.assertTrue(f_state['library'][0]['hasFileByte'])
         self.assertEqual(len(f_state['daily']['entries']), 1)

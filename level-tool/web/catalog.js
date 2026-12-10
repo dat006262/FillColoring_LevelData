@@ -2,7 +2,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const token = document.querySelector('meta[name="app-token"]')?.content || '';
-  const PRICE_LABELS = { 0: 'Free', 1: 'Diamond', 2: 'Gold' };
+  const PRICE_LABELS = { 0: 'Free', 1: 'Diamond', 2: 'Gold', 3: 'Ads' };
   const DEFAULT_SUPPORTED_LANGUAGES = ['EN', 'VN', 'CN_s', 'CN_t', 'FR', 'DE', 'ID', 'JP', 'KR', 'PT_BR', 'RU', 'ES_ES'];
 
   let catState = null;
@@ -275,6 +275,8 @@
     const badges = el('div', 'cat-pic-badges');
     if (forceFree || pic.priceType === 0) {
       badges.append(el('span', 'cat-pill free', 'Free'));
+    } else if (pic.priceType === 3) {
+      badges.append(el('span', 'cat-pill paid', 'Ads'));
     } else {
       badges.append(el('span', 'cat-pill paid', `${PRICE_LABELS[pic.priceType] || 'Diamond'} ${pic.price || 0}`));
     }
@@ -470,7 +472,8 @@
 
     // Price Type & Price
     const ptSelect = document.createElement('select');
-    [[0, 'Free'], [1, 'Diamond'], [2, 'Gold']].forEach(([val, lbl]) => {
+    Object.entries(PRICE_LABELS).forEach(([key, lbl]) => {
+      const val = Number(key);
       const opt = document.createElement('option');
       opt.value = String(val);
       opt.textContent = lbl;

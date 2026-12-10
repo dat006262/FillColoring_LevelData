@@ -27,7 +27,7 @@ DEFAULT_BASE_URL = 'https://coloruniverse-baa07.web.app/'
 DEFAULT_FIREBASE_PROJECT = 'coloruniverse-baa07'
 DEFAULT_FILLCOLORING_ROOT = Path(r'F:\noichuagit\FillColoring')
 ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
-PRICE_TYPE_NAMES = {0: 'Free', 1: 'Diamond', 2: 'Gold'}
+PRICE_TYPE_NAMES = {0: 'Free', 1: 'Diamond', 2: 'Gold', 3: 'Ads'}
 SUPPORTED_LANGUAGES = ('EN', 'VN', 'CN_s', 'CN_t', 'FR', 'DE', 'ID', 'JP', 'KR', 'PT_BR', 'RU', 'ES_ES')
 
 
