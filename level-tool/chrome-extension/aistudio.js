@@ -286,6 +286,7 @@
   }
 
   const AI_STUDIO_ERROR_PATTERNS = [
+    /model (?:isn't|is not|isn’t) available[^\n]*/i,
     /(?:rate limit|quota exceeded|too many requests|resource has been exhausted|limit reached|you(?:'ve| have) reached[^.\n]{0,120})/i,
     /(?:model is overloaded|service unavailable|failed to generate|permission denied|blocked by safety|content blocked|violates our policies)/i,
     /(?:cannot generate|unable to generate|can't generate)[^.\n]{0,120}/i,
@@ -293,6 +294,7 @@
   ];
 
   function detectFatalError(previousErrors = new Set()) {
+    let genericFailure = null;
     const candidates = querySelectorAllDeep('[role="alert"], mat-snack-bar-container, .mat-mdc-snack-bar-label, ms-error-chunk, .error-message, .error-banner, ms-chat-turn, ms-model-turn');
     for (const el of candidates) {
       if (previousErrors.has(el) || !visible(el)) continue;
@@ -302,10 +304,15 @@
       if (/^An internal error has occurred\.?$/i.test(text)) continue;
       for (const pattern of AI_STUDIO_ERROR_PATTERNS) {
         const match = text.match(pattern);
-        if (match) return match[0].trim();
+        // Keep the explanation after "Failed to generate" (quota, backend,
+        // unsupported options, etc.) instead of discarding the useful cause.
+        if (match) {
+          if (/^Failed to generate[.!]?$/i.test(text)) genericFailure = text;
+          else return text;
+        }
       }
     }
-    return null;
+    return genericFailure;
   }
 
   function dismissBlockingDialogsOnce() {

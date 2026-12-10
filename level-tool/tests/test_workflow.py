@@ -342,6 +342,85 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.wait()['status'], 'error')
         self.assertEqual(len(no_fb_calls), 1)
 
+    def test_model_unavailable_retries_same_request_before_fallback(self):
+        from browser_bridge import BrowserError
+        self.store.config.update(mode='browser', aistudio_fallback_gemini=True)
+        self.store.browser.status = lambda: {'connected': True}
+        failure = BrowserError("AI Studio: Model isn't available right now. Please wait a minute and try again.")
+        image = png_bytes(artwork('color', (1024, 1024)))
+        for second_fails in (False, True):
+            with self.subTest(second_fails=second_fails):
+                replies = [failure, failure, (image, {'processor': 'gemini-browser'})] if second_fails else [
+                    failure, (image, {'processor': 'aistudio-browser'})]
+                with patch.object(self.store, '_wait_aistudio_retry') as wait_retry, patch.object(
+                        self.store.browser, 'generate', side_effect=replies) as generate:
+                    self.run_stage('origin')
+                wait_retry.assert_called_once_with(self.pid)
+                calls = generate.call_args_list
+                self.assertEqual(calls[0].args[:7], calls[1].args[:7])
+                self.assertEqual(len(calls), 3 if second_fails else 2)
+                metadata = self.store.version(self.store.load(self.pid), 'origin')['metadata']
+                self.assertEqual(len(metadata['aistudio_attempts']), 2)
+                if second_fails:
+                    self.assertIn('gemini.google.com', calls[2].args[5])
+                    self.assertEqual(metadata['fallback_from'], 'aistudio-browser')
+                else:
+                    self.assertNotIn('fallback_from', metadata)
+
+    def test_model_unavailable_color_retries_with_same_image_and_prompt(self):
+        from browser_bridge import BrowserError
+        self.store.import_version(self.pid, 'patch', self.raw)
+        self.store.approve(self.pid, 'patch')
+        self.store.config.update(mode='browser', aistudio_fallback_gemini=False)
+        self.store.browser.status = lambda: {'connected': True}
+        with patch.object(self.store, '_wait_aistudio_retry') as wait_retry, patch.object(
+                self.store.browser, 'generate', side_effect=[
+                    BrowserError("Model isn't available right now."),
+                    (png_bytes(artwork('color')), {'processor': 'aistudio-browser'})]) as generate:
+            self.run_stage('color-aistudio')
+        wait_retry.assert_called_once()
+        self.assertTrue(generate.call_args_list[0].args[4])
+        self.assertEqual(generate.call_args_list[0].args[:7], generate.call_args_list[1].args[:7])
+
+    def test_model_unavailable_second_failure_respects_disabled_fallback(self):
+        from browser_bridge import BrowserError
+        self.store.config.update(mode='browser', aistudio_fallback_gemini=False)
+        self.store.browser.status = lambda: {'connected': True}
+        with patch.object(self.store, '_wait_aistudio_retry'), patch.object(
+                self.store.browser, 'generate', side_effect=BrowserError("Model isn't available right now.")) as generate:
+            self.store.run(self.pid, 'origin')
+            self.assertEqual(self.wait()['status'], 'error')
+        self.assertEqual(generate.call_count, 2)
+
+    def test_retry_wait_is_sixty_seconds_and_cancellable(self):
+        from browser_bridge import BrowserError
+        clock = [0.0]
+        self.store.jobs[self.pid] = {'status': 'running'}
+        def sleep(seconds):
+            clock[0] += seconds
+        with patch('core.time.monotonic', side_effect=lambda: clock[0]), patch('core.time.sleep', side_effect=sleep):
+            self.store._wait_aistudio_retry(self.pid)
+        self.assertEqual(clock[0], 60)
+        self.store.jobs[self.pid] = {'status': 'running'}
+        def cancel_during_sleep(seconds):
+            self.store.cancel(self.pid)
+        with patch('core.time.sleep', side_effect=cancel_during_sleep):
+            with self.assertRaisesRegex(BrowserError, 'Đã hủy'):
+                self.store._wait_aistudio_retry(self.pid)
+
+    def test_cancel_during_model_retry_never_submits_again_or_falls_back(self):
+        from browser_bridge import BrowserError
+        self.store.config.update(mode='browser', aistudio_fallback_gemini=True)
+        self.store.browser.status = lambda: {'connected': True}
+        def cancel_retry(pid):
+            self.store.cancel(pid)
+            raise BrowserError('Đã hủy chờ thử lại AI Studio.')
+        with patch.object(self.store, '_wait_aistudio_retry', side_effect=cancel_retry), patch.object(
+                self.store.browser, 'generate', side_effect=BrowserError("Model isn't available right now.")) as generate:
+            self.store.run(self.pid, 'origin')
+            self.assertEqual(self.wait()['status'], 'error')
+        self.assertEqual(generate.call_count, 1)
+
     def test_source_change_invalidates_downstream(self):
         self.prepare()
         self.run_stage('finish')

@@ -85,3 +85,25 @@ test('dismissBlockingDialogsOnce closes late Welcome dialog immediately', () => 
   ctx.dismissBlockingDialogsOnce();
   assert.equal(clicked, 1);
 });
+
+test('fatal error preserves the explanation after the generic failure heading', () => {
+  const text = 'Failed to generate. Resource has been exhausted. Please try again later.';
+  const ctx = {
+    visible: () => true,
+    querySelectorAllDeep: () => [{ innerText: text, closest: () => null }]
+  };
+  vm.createContext(ctx);
+  vm.runInContext(source.slice(source.indexOf('  const AI_STUDIO_ERROR_PATTERNS ='), source.indexOf('  async function retryInternalError(')), ctx);
+  assert.equal(ctx.detectFatalError(), text);
+});
+
+test('model unavailable explanation takes priority over a generic failure alert', () => {
+  const reason = "Model isn't available right now. Please wait a minute and try again.";
+  const ctx = {
+    visible: () => true,
+    querySelectorAllDeep: () => ['Failed to generate', reason].map(innerText => ({ innerText, closest: () => null }))
+  };
+  vm.createContext(ctx);
+  vm.runInContext(source.slice(source.indexOf('  const AI_STUDIO_ERROR_PATTERNS ='), source.indexOf('  async function retryInternalError(')), ctx);
+  assert.equal(ctx.detectFatalError(), reason);
+});

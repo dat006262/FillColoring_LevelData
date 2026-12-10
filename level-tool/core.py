@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -35,6 +36,8 @@ COLOR_PROMPT = ('Color this exact repaired line-art coloring page with bright, h
 AISTUDIO_COLOR_PROMPT = 'tô màu tranh sau'
 CANVA_URL = 'https://www.canva.com/design/DAHa8kUkuLo/NKq0irljjr17Cx37SmYEQw/edit'
 GLOBAL_OUTPUT_DIR = Path(__file__).resolve().parent.parent / 'output'
+AISTUDIO_RETRY_DELAY_SECONDS = 60
+AISTUDIO_MODEL_UNAVAILABLE = re.compile(r"model (?:isn't|is not|isn’t) available", re.IGNORECASE)
 
 SUFFIX = {
     'origin': 'colored_origin',
@@ -506,6 +509,20 @@ class Store:
             thread.start()
             return dict(self.jobs[pid])
 
+    def _wait_aistudio_retry(self, pid):
+        deadline = time.monotonic() + AISTUDIO_RETRY_DELAY_SECONDS
+        while True:
+            with self.lock:
+                job = self.jobs.get(pid, {})
+                if job.get('cancelled') or job.get('status') != 'running':
+                    raise BrowserError('Đã hủy chờ thử lại AI Studio.')
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                job['message'] = (f'AI Studio: model tạm không khả dụng. Chờ {int(remaining) + 1} giây '
+                                  'rồi thử lại 1 lần trước khi dùng Gemini dự phòng…')
+            time.sleep(min(1, remaining))
+
     def _worker(self, pid, action, key, config):
         try:
             if action == 'finish':
@@ -589,15 +606,34 @@ class Store:
                             with self.lock:
                                 self.jobs[pid]['message'] = message
                         in_bytes = png_bytes(white_rgb(source)) if source else b''
+                        is_aistudio_target = 'aistudio.google.com' in str(target_url or '')
+                        ai_attempts = []
                         try:
-                            raw, metadata = self.browser.generate(
-                                pid, stage, project['name'], prompt, in_bytes,
-                                target_url, config['browser_email'], progress)
+                            for attempt in range(2):
+                                started = time.monotonic()
+                                record = {'attempt': attempt + 1, 'started_at': now()}
+                                try:
+                                    raw, metadata = self.browser.generate(
+                                        pid, stage, project['name'], prompt, in_bytes,
+                                        target_url, config['browser_email'], progress)
+                                    record['status'] = 'success'
+                                    break
+                                except BrowserError as exc:
+                                    record.update(status='error', error=str(exc)[:1000])
+                                    if not (is_aistudio_target and stage in ('origin', 'color')
+                                            and attempt == 0 and AISTUDIO_MODEL_UNAVAILABLE.search(str(exc))):
+                                        raise
+                                finally:
+                                    record['duration_seconds'] = round(time.monotonic() - started, 3)
+                                    if is_aistudio_target:
+                                        ai_attempts.append(record)
+                                        with self.lock:
+                                            self.jobs[pid]['aistudio_attempts'] = copy.deepcopy(ai_attempts)
+                                self._wait_aistudio_retry(pid)
                         except BrowserError as ai_err:
                             err_text = str(ai_err)
                             with self.lock:
                                 job_cancelled = bool(self.jobs.get(pid, {}).get('cancelled'))
-                            is_aistudio_target = 'aistudio.google.com' in str(target_url or '')
                             is_cancel_err = job_cancelled or ('Đã hủy' in err_text) or ('Đã dừng' in err_text)
                             fallback_url = config.get('browser_url', 'https://gemini.google.com/app')
                             can_fallback = (
@@ -620,6 +656,9 @@ class Store:
                             metadata = dict(metadata or {})
                             metadata['fallback_from'] = 'aistudio-browser'
                             metadata['aistudio_error'] = err_text[:300]
+                        if is_aistudio_target:
+                            metadata = dict(metadata or {})
+                            metadata['aistudio_attempts'] = ai_attempts
                     else:
                         if act == 'canva-line' and isinstance(self.client, Gemini):
                             raise WorkflowError('Canva chỉ chạy qua tiện ích Chrome (chế độ browser).')

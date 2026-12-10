@@ -115,6 +115,8 @@ Nếu bạn muốn chuyển sang dùng Gemini API thay vì giao diện Chrome:
 
 ## Cơ chế an toàn và xử lý sự cố
 
+- **AI Studio báo model tạm không khả dụng (1.2.24):** Bước 1 và bước 4 chờ đủ 60 giây rồi gửi lại đúng prompt/ảnh một lần. Nếu lần thử lại vẫn lỗi, hệ thống mới dùng Gemini Web dự phòng (khi tùy chọn này bật). Nút hủy vẫn hoạt động trong thời gian chờ. Lỗi khác giữ cách xử lý hiện có; timeout không tự gửi lại vì yêu cầu trước có thể vẫn đang tạo ảnh. Metadata lưu `aistudio_attempts` với thời gian, kết quả và lỗi từng lượt. Khởi động lại server và Reload tiện ích Chrome sau cập nhật.
+
 - **Kiểm tra tài khoản nghiêm ngặt**: Tiện ích đối chiếu email trước khi gửi ảnh. Nếu tab mở sai tài khoản Google, tiện ích sẽ dừng ngay và báo lỗi, không gửi ảnh.
 - **Không tự ý chuyển chế độ**: Nếu gặp lỗi trên Chrome, công cụ **không bao giờ tự động chuyển sang API có phí** để tránh phát sinh chi phí ngoài ý muốn của bạn.
 - **Không gửi lại prompt trùng lặp**: Tránh việc tiện ích gửi nhiều lần làm tốn hạn mức của bạn.
