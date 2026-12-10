@@ -46,6 +46,14 @@ Launcher ưu tiên Python và Pillow đi kèm runtime trên máy. Trên máy kh�
 
 ## Quy trình hằng ngày
 
+### Tạo tranh cho Library từ chủ đề qua Gemini
+
+Trong tab **Library — Tạo / Bổ sung Chủ đề**, nhập tên chủ đề và số lượng tranh (1–100), rồi bấm **✨ Lấy prompt từ Gemini → Tạo level luôn**. Công cụ mở `https://gemini.google.com/app`, lấy đúng số prompt khác nhau, điền vào các ô tương ứng và tự chạy quy trình tạo level, đóng gói, PUSH ServerData hiện có. Deploy Hosting vẫn là bước riêng.
+
+Mở **Sửa prompt gửi Gemini (tự lưu)** để chỉnh mẫu cho những lần sau. Giữ `{count}` cho số lượng và `{theme}` cho tên chủ đề. Công cụ yêu cầu Gemini trả danh sách JSON để tách chính xác từng prompt; nếu thiếu, trùng hoặc sai định dạng, tiến trình báo lỗi và chưa tạo tranh. Nút **Dừng tiến trình đang chạy** cũng dừng được bước lấy prompt.
+
+Sau khi cập nhật công cụ, bấm **Reload** tiện ích tại `chrome://extensions` và mở lại Studio để sử dụng luồng nhận văn bản mới.
+
 1. **Xuất ảnh từ Canva**: Tạo ảnh line trong Canva và tải về máy như bình thường (đặt tên dạng `[picture_name]_line_notpatch.png`).
 2. **Nhập ảnh line**: Trong Studio, chọn **Nhập ảnh line**. Có thể chọn nhiều file cùng lúc để nhập hàng loạt; mỗi file sẽ tạo một tranh riêng biệt. Tên tranh tự động lấy từ tên file và bỏ hậu tố `_line_notpatch` nếu có.
 3. **Vá nét bằng Gemini (Bước 03)**:

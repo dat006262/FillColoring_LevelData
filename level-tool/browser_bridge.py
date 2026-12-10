@@ -55,20 +55,23 @@ class BrowserBridge:
         self.timeout = timeout
         self.last_seen = 0
         self.agent = None
+        self.capabilities = []
         self.requests = {}
 
     def status(self):
         with self.lock:
             return {'connected': self.agent is not None and time.monotonic() - self.last_seen < self.CONNECTION_TIMEOUT,
-                    'pending': sum(not r['event'].is_set() for r in self.requests.values())}
+                    'pending': sum(not r['event'].is_set() for r in self.requests.values()),
+                    'capabilities': list(self.capabilities)}
 
-    def poll(self, agent):
+    def poll(self, agent, capabilities=None):
         if not isinstance(agent, str) or len(agent) < 10 or len(agent) > 100:
             raise BrowserError('Mã kết nối Chrome không hợp lệ.')
         with self.lock:
             if self.agent and self.agent != agent and self.status()['connected']:
                 raise BrowserError('Một phiên Chrome khác đang kết nối. Đóng trang Studio ở phiên đó trước.')
             self.agent = agent
+            self.capabilities = [c for c in (capabilities or []) if isinstance(c, str)] if isinstance(capabilities, list) else []
             self.last_seen = time.monotonic()
             # A claimed operation is never reissued: do not submit duplicate prompts
             # after extension/service-worker reload or a lost response.
@@ -81,7 +84,7 @@ class BrowserBridge:
                     return copy.deepcopy(request['payload'])
             return None
 
-    def report(self, task_id, lease, agent, message=None, image=None, error=None, page_url=None):
+    def report(self, task_id, lease, agent, message=None, image=None, error=None, page_url=None, text=None):
         with self.lock:
             request = self.requests.get(task_id)
             if not request or request['payload']['lease'] != lease or request['agent'] != agent:
@@ -94,7 +97,14 @@ class BrowserBridge:
                 if parsed.scheme != 'https' or parsed.netloc not in ('gemini.google.com', 'aistudio.google.com', 'www.canva.com', 'canva.com'):
                     raise BrowserError('Kết quả không đến từ Gemini, Google AI Studio hoặc Canva.')
                 request['page_url'] = page_url[:1000]
-            if image is not None:
+            if text is not None:
+                if request['payload']['stage'] != 'theme-prompts' or not isinstance(text, str) or not text.strip() or len(text) > 650000:
+                    raise BrowserError('Danh sách prompt từ trình duyệt không hợp lệ.')
+                request['result'] = text
+                request['event'].set()
+            elif image is not None:
+                if request['payload']['stage'] == 'theme-prompts':
+                    raise BrowserError('Cần danh sách prompt dạng chữ, không phải ảnh.')
                 try:
                     raw = base64.b64decode(image, validate=True)
                 except (ValueError, TypeError):

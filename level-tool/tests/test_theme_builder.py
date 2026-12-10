@@ -3,6 +3,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock
 import urllib.request
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from catalog import CatalogStore, parse_level_bytes
 from core import Store, WorkflowError, png_bytes
 from level_creator import LevelCreatorManager
 from server import make_server
-from theme_builder import ThemeBatchManager
+from theme_builder import ThemeBatchManager, parse_theme_prompts
 
 
 class FakeAIClient:
@@ -100,6 +101,64 @@ class ThemeBuilderTests(unittest.TestCase):
         )
         self.assertEqual(fresh.draft['priceType'], 3)
         self.assertEqual(fresh.draft['price'], 0)
+
+    def test_gemini_prompts_fill_draft_and_start_batch(self):
+        self.store.browser.poll('chrome-theme-test-agent', ['theme-prompts'])
+        prompts = ['A different scene ' + str(i) for i in range(10)]
+        self.store.browser.generate = Mock(return_value=(json.dumps(prompts), {}))
+        started = threading.Event()
+        self.theme_mgr._run_worker = started.set
+        template = 'Create {count} pictures of {theme}, square 1024x1024.'
+        self.theme_mgr.generate_prompts_and_start({'theme': 'Ocean', 'count': 10, 'promptTemplate': template})
+        self.assertTrue(started.wait(3))
+        self.assertEqual(self.theme_mgr.draft['prompts'], prompts)
+        self.assertEqual([x['prompt'] for x in self.theme_mgr.job['items']], prompts)
+        args = self.store.browser.generate.call_args.args
+        self.assertIn('Create 10 pictures of Ocean', args[3])
+        self.assertEqual(args[4], b'')
+        self.assertEqual(args[5], 'https://gemini.google.com/app')
+        self.assertEqual(self.theme_mgr.job['phase'], 'generating')
+        saved = json.loads(self.theme_mgr.state_path.read_text(encoding='utf-8'))
+        self.assertEqual(saved['draft']['promptTemplate'], template)
+
+    def test_old_extension_is_rejected_before_sending_prompt(self):
+        self.store.browser.poll('chrome-old-extension')
+        self.store.browser.generate = Mock()
+        with self.assertRaisesRegex(WorkflowError, 'chưa hỗ trợ nhận prompt chữ'):
+            self.theme_mgr.generate_prompts_and_start({'theme': 'robot', 'count': 5})
+        self.store.browser.generate.assert_not_called()
+
+    def test_invalid_gemini_response_does_not_start_levels(self):
+        self.store.browser.poll('chrome-theme-test-agent', ['theme-prompts'])
+        self.store.browser.generate = Mock(return_value=('["Only one"]', {}))
+        self.theme_mgr._run_worker = Mock()
+        self.theme_mgr.generate_prompts_and_start({'theme': 'Ocean', 'count': 2})
+        deadline = time.monotonic() + 3
+        while self.theme_mgr.job['status'] == 'running' and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(self.theme_mgr.job['status'], 'error')
+        self.theme_mgr._run_worker.assert_not_called()
+        self.assertEqual(self.theme_mgr.job['promptResponse'], '["Only one"]')
+
+    def test_stop_during_prompt_generation_never_starts_levels(self):
+        agent = 'chrome-theme-test-agent'
+        self.store.browser.poll(agent, ['theme-prompts'])
+        self.theme_mgr._run_worker = Mock()
+        self.theme_mgr.generate_prompts_and_start({'theme': 'Ocean', 'count': 2})
+        deadline = time.monotonic() + 3
+        while not self.store.browser.status()['pending'] and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.theme_mgr.stop()
+        while self.theme_mgr.job['status'] == 'running' and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(self.theme_mgr.job['status'], 'cancelled')
+        self.theme_mgr._run_worker.assert_not_called()
+
+    def test_prompt_parser_checks_count_type_and_duplicates(self):
+        self.assertEqual(parse_theme_prompts('```json\n["Sea", "Sky"]\n```', 2), ['Sea', 'Sky'])
+        for text in ('["Sea"]', '["Sea", " sea "]', '["Sea", ""]', '[1, 2]', '{}', 'not JSON'):
+            with self.subTest(text=text), self.assertRaises(WorkflowError):
+                parse_theme_prompts(text, 2)
 
     def _wait_theme_done(self, timeout=25.0):
         deadline = time.monotonic() + timeout

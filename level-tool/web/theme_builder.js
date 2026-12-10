@@ -11,6 +11,7 @@
   let deployingNow = false;
   let lastDeployedUrl = '';
   let assetCacheBust = Date.now();
+  let requestingPrompts = false;
 
   function showToast(msg) {
     const t = $('toast');
@@ -89,6 +90,7 @@
       displayVn: String(d.displayVn || ''),
       count,
       prompts,
+      promptTemplate: String(d.promptTemplate || ''),
       priceType: Number(d.priceType || 0),
       price: Math.max(0, Number(d.price || 0)),
       lineThreshold: d.lineThreshold !== undefined ? Number(d.lineThreshold) : 70,
@@ -112,6 +114,14 @@
       const prevStatus = tbState?.job?.status;
       tbState = await tbApi('state');
       ensureDraftInitialized(tbState.draft);
+      if (tbState.job?.status === 'running' || prevStatus === 'running') {
+        const incoming = tbState.draft?.prompts;
+        if (Array.isArray(incoming) && JSON.stringify(incoming) !== JSON.stringify(formDraft.prompts)) {
+          formDraft.prompts = incoming.slice();
+          formDraft.count = tbState.draft.count;
+          rebuildPromptRows();
+        }
+      }
 
       if (!shellBuilt) {
         buildShell();
@@ -430,10 +440,28 @@
     prHead.append(prBadges);
     prBox.append(prHead);
 
+    const geminiBox = el('div', 'tb-bulk-body');
+    geminiBox.append(el('p', 'cat-meta-text', 'Nhập chủ đề và số lượng ở trên. Gemini sẽ viết đủ prompt, điền vào danh sách rồi tự động tạo level.'));
+    const templateDetails = el('details', 'tb-bulk-box');
+    templateDetails.append(el('summary', '', '✏️ Sửa prompt gửi Gemini (tự lưu)'));
+    const templateInput = document.createElement('textarea');
+    templateInput.id = 'tb-prompt-template';
+    templateInput.rows = 4;
+    templateInput.value = formDraft.promptTemplate;
+    templateInput.oninput = () => {
+      formDraft.promptTemplate = templateInput.value;
+      scheduleSaveDraft();
+    };
+    templateDetails.append(el('p', 'cat-meta-text', 'Dùng {count} cho số lượng tranh và {theme} cho tên chủ đề.'), templateInput);
+    const geminiBtn = btn('✨ Lấy prompt từ Gemini → Tạo level luôn', 'cat-btn tb-btn-start', handleGeneratePrompts);
+    geminiBtn.id = 'tb-gemini-prompts-btn';
+    geminiBox.append(templateDetails, geminiBtn);
+    prBox.append(geminiBox);
+
     // Bulk paste helper
     const bulkDetails = el('details', 'tb-bulk-box');
     bulkDetails.id = 'tb-bulk-details';
-    bulkDetails.append(el('summary', '', '📋 Dán nhanh nhiều Prompt cùng lúc (mỗi dòng = 1 tranh — hoặc dán thẳng nhiều dòng vào ô #01)'));
+    bulkDetails.append(el('summary', '', '📋 Dán nhanh nhiều Prompt (mảng JSON từ Gemini hoặc mỗi dòng = 1 tranh)'));
     const bulkBody = el('div', 'tb-bulk-body');
     const bulkTa = document.createElement('textarea');
     bulkTa.id = 'tb-bulk-textarea';
@@ -442,10 +470,20 @@
     const bulkBtns = el('div', 'cat-toolbar-grid');
     bulkBtns.append(
       btn('📥 Điền vào danh sách Prompt & Cập nhật số lượng tranh', 'cat-btn cat-btn-pull', () => {
-        const lines = bulkTa.value
-          .split(/\r?\n/)
-          .map(cleanPastedLine)
-          .filter(Boolean);
+        let lines;
+        const raw = bulkTa.value.trim().replace(/^```(?:json)?\s*\n/i, '').replace(/\n```\s*$/, '');
+        if (raw.startsWith('[')) {
+          try {
+            lines = JSON.parse(raw);
+            if (!Array.isArray(lines) || lines.some(p => typeof p !== 'string' || !p.trim())) throw new Error();
+            lines = lines.map(p => p.trim());
+          } catch (_) {
+            showToast('Mảng JSON chưa hợp lệ. Hãy sao chép đầy đủ từ dấu [ đến dấu ].');
+            return;
+          }
+        } else {
+          lines = raw.split(/\r?\n/).map(cleanPastedLine).filter(Boolean);
+        }
         if (!lines.length) {
           showToast('Hãy dán ít nhất 1 dòng prompt.');
           return;
@@ -678,9 +716,15 @@
     }
 
     // Toggle input disabled states when running vs idle
+    ['tb-prompt-template', 'tb-gemini-prompts-btn'].forEach(id => {
+      if ($(id)) $(id).disabled = isRunning || requestingPrompts || deployingNow;
+    });
+    document.querySelectorAll('#tb-bulk-details button, #tb-bulk-details textarea').forEach(node => {
+      node.disabled = isRunning || requestingPrompts;
+    });
     ['tb-theme-input', 'tb-count-input', 'tb-color-merge', 'tb-merge-singletons', 'tb-disp-en', 'tb-disp-vn', 'tb-price-type', 'tb-line-thresh', 'tb-max-retries'].forEach(id => {
       const node = $(id);
-      if (node) node.disabled = isRunning;
+      if (node) node.disabled = isRunning || requestingPrompts;
     });
     if ($('tb-singleton-max')) $('tb-singleton-max').disabled = isRunning || !formDraft.mergeSingletonColors;
     if ($('tb-price-val')) $('tb-price-val').disabled = isRunning || formDraft.priceType === 0;
@@ -711,7 +755,7 @@
           `⚡ Tự động Tạo ${formDraft.count} Tranh cho ${targetTag} & Đóng gói từ A → Z`,
           'cat-btn tb-btn-start',
           handleStartBatch,
-          deployingNow
+          deployingNow || requestingPrompts
         );
         startBtn.id = 'tb-start-btn';
         actBar.append(startBtn);
@@ -790,7 +834,7 @@
     if (!box) return;
     box.replaceChildren();
 
-    if (!job || job.status === 'idle' || !(job.items || []).length) {
+    if (!job || job.status === 'idle') {
       box.hidden = true;
       return;
     }
@@ -805,7 +849,7 @@
       error: '❌ Gặp lỗi',
     };
     head.append(
-      el('h3', 'cat-section-title', `${statusMap[job.status] || 'Tiến trình'} · Chủ đề "${job.tag}" (${job.doneCount || 0}/${job.total || 0} tranh hoàn chỉnh)`),
+      el('h3', 'cat-section-title', `${statusMap[job.status] || 'Tiến trình'} · Chủ đề "${job.tag || job.themeRaw}" (${job.doneCount || 0}/${job.total || 0} tranh hoàn chỉnh)`),
       el('span', 'cat-pill ' + (job.status === 'done' ? 'ok' : job.status === 'running' ? 'paid' : 'warn'), `${Math.round((job.progress || 0) * 100)}%`)
     );
     box.append(head);
@@ -859,6 +903,29 @@
       list.append(card);
     });
     box.append(list);
+  }
+
+  async function handleGeneratePrompts() {
+    if (!formDraft || requestingPrompts || tbState?.job?.status === 'running') return;
+    if (!formDraft.theme.trim()) {
+      showToast('Hãy nhập tên chủ đề trước khi bắt đầu.');
+      $('tb-theme-input')?.focus();
+      return;
+    }
+    requestingPrompts = true;
+    clearTimeout(draftSaveTimer);
+    updateDynamicUI();
+    try {
+      tbState = await tbApi('generate-prompts', { ...formDraft });
+      lastDeployedUrl = '';
+      showToast(`Đang lấy ${formDraft.count} prompt từ Gemini. Nhận đủ prompt sẽ tự động tạo level.`);
+      schedulePoll();
+    } catch (e) {
+      showToast('❌ ' + e.message);
+    } finally {
+      requestingPrompts = false;
+      updateDynamicUI();
+    }
   }
 
   async function handleStartBatch() {

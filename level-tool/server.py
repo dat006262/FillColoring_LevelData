@@ -145,12 +145,15 @@ def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
                     raise WorkflowError('Yêu cầu không hợp lệ.')
                 pid = data.get('id')
                 if path == '/api/browser/poll':
-                    result = {'task': store.browser.poll(data.get('agent'))}
+                    browser_agent = self.headers.get('User-Agent', '').lower().replace('_', '').replace(' ', '')
+                    if any(name in browser_agent for name in ('coccoc', 'edg/', 'opr/')):
+                        raise BrowserError('Studio chỉ chạy tác vụ trong Google Chrome. Hãy mở Studio và tiện ích bằng Google Chrome.')
+                    result = {'task': store.browser.poll(data.get('agent'), data.get('capabilities'))}
                 elif path == '/api/browser/payload':
                     result = {'task': store.browser.payload(data.get('task_id'), data.get('lease'), data.get('agent'))}
                 elif path == '/api/browser/report':
                     result = store.browser.report(data.get('task_id'), data.get('lease'), data.get('agent'),
-                        message=data.get('message'), image=data.get('image'), error=data.get('error'), page_url=data.get('page_url'))
+                        message=data.get('message'), image=data.get('image'), error=data.get('error'), page_url=data.get('page_url'), text=data.get('text'))
                 elif path == '/api/cancel-browser' or path == '/api/cancel':
                     result = {'cancelled': store.cancel(pid)}
                 elif path == '/api/settings':
@@ -287,6 +290,8 @@ def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
                     result = theme_builder.save_draft(data)
                 elif path == '/api/theme/start':
                     result = theme_builder.start_batch(data)
+                elif path == '/api/theme/generate-prompts':
+                    result = theme_builder.generate_prompts_and_start(data)
                 elif path == '/api/theme/retry-failed':
                     result = theme_builder.retry_failed(data)
                 elif path == '/api/theme/repackage':

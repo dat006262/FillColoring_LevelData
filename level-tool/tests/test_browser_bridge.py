@@ -72,6 +72,28 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(BrowserError):
             self.bridge.payload(task['id'],task['lease'],AGENT)
 
+    def test_text_prompt_roundtrip_and_wrong_result_type(self):
+        def generate():
+            self.results.append(self.bridge.generate('theme', 'theme-prompts', 'theme', 'write prompts', b'',
+                'https://gemini.google.com/app', '', lambda _: None))
+        thread = threading.Thread(target=generate)
+        thread.start()
+        try:
+            for _ in range(100):
+                if self.bridge.status()['pending']:
+                    break
+                time.sleep(.01)
+            task = self.bridge.poll(AGENT)
+            self.assertEqual(task['image'], '')
+            with self.assertRaises(BrowserError):
+                self.bridge.report(task['id'], task['lease'], AGENT, image=base64.b64encode(self.raw).decode())
+            self.bridge.report(task['id'], task['lease'], AGENT, text='["Sea", "Sky"]')
+            thread.join(3)
+            self.assertEqual(self.results[0][0], '["Sea", "Sky"]')
+        finally:
+            self.bridge.cancel('theme')
+            thread.join(3)
+
     def test_disconnected_request_waits_and_recovers(self):
         self.bridge.last_seen = time.monotonic()-100
         thread = self.start()

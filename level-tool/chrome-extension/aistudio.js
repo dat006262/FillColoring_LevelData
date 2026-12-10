@@ -36,8 +36,10 @@
   const findButton = regex => buttons().find(el => regex.test(label(el)));
 
   const editor = () => {
-    const list = [...document.querySelectorAll('textarea, div[contenteditable="true"], ms-prompt-input textarea, .prompt-textarea, rich-textarea [contenteditable="true"]')].filter(visible);
-    return list.at(-1) || null;
+    const list = querySelectorAllDeep('textarea, [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], .prompt-textarea')
+      .filter(el => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+    return list.find(el => /enter a prompt|start typing a prompt/i.test([el.getAttribute('aria-label'), el.getAttribute('placeholder')].filter(Boolean).join(' ')))
+      || list.find(el => el.closest('ms-prompt-input')) || list.at(-1) || null;
   };
 
   const runButton = () => {

@@ -127,6 +127,7 @@ async function openTaskTab(task) {
 async function tick() {
   if (polling) return;
   polling = true;
+  let claimedTask = null;
   try {
     const { agent, connection, active } = await context();
     if (!connection) await reconnect();
@@ -156,8 +157,9 @@ async function tick() {
         return;
       }
     }
-    const { task } = await post('poll', { agent });
+    const { task } = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2'] });
     if (!task) return;
+    claimedTask = task;
     const url = new URL(task.url);
     const isGemini = url.origin === 'https://gemini.google.com' && /^\/(?:u\/\d+\/)?app$/.test(url.pathname);
     const isAiStudio = url.origin === 'https://aistudio.google.com';
@@ -169,10 +171,32 @@ async function tick() {
     await openTaskTab(task);
     const siteName = isCanva ? 'Canva' : (isAiStudio ? 'AI Studio' : 'Gemini');
     await report(task, { message: `Đã mở tab ${siteName} riêng. Đang chuẩn bị tải ảnh…` });
-  } catch (_) {
+  } catch (error) {
+    if (claimedTask) {
+      await report(claimedTask, { error: 'Không mở được tab tác vụ: ' + error.message }).catch(() => {});
+      await chrome.storage.session.remove('active');
+    }
   } finally {
     polling = false;
   }
+}
+
+function matchesDomain(hostname, domain) {
+  return hostname === domain || hostname.endsWith('.' + domain);
+}
+
+function hasImageSignature(bytes) {
+  if (!bytes || bytes.length < 12) return false;
+  // PNG
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return true;
+  // JPEG
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+  // GIF
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return true;
+  // WebP (RIFF....WEBP)
+  if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return true;
+  return false;
 }
 
 async function imageData(url) {
@@ -185,21 +209,30 @@ async function imageData(url) {
     return btoa(binary);
   }
   const parsed = new URL(url);
-  const allowed = ['gemini.google.com', 'aistudio.google.com', 'www.canva.com', 'canva.com'];
-  const isAllowedHost = allowed.includes(parsed.hostname) ||
-                        parsed.hostname.endsWith('.googleusercontent.com') ||
-                        parsed.hostname.endsWith('.canva.com') ||
-                        parsed.hostname.endsWith('.canva-static.com') ||
-                        parsed.hostname.endsWith('.canvamedia.com');
+  const hostname = parsed.hostname.toLowerCase();
+  const allowedDomains = [
+    'google.com',
+    'googleusercontent.com',
+    'ggpht.com',
+    'gstatic.com',
+    'googleapis.com',
+    'canva.com',
+    'canva-static.com',
+    'canvamedia.com'
+  ];
+  const isAllowedHost = allowedDomains.some(domain => matchesDomain(hostname, domain));
   if (parsed.protocol !== 'https:' || !isAllowedHost) {
-    throw new Error('Ảnh không thuộc Gemini/AI Studio/Canva. Hãy tải ảnh trong tab và nhập kết quả có sẵn.');
+    throw new Error(`Ảnh không thuộc Gemini/AI Studio/Canva (${parsed.protocol}//${hostname}). Hãy tải ảnh trong tab và nhập kết quả có sẵn.`);
   }
   const response = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(60000) });
-  if (!response.ok) throw new Error('Không lấy được ảnh. Hãy tải ảnh trong tab rồi dùng Nhập kết quả có sẵn.');
-  const type = response.headers.get('content-type') || '';
-  if (!type.startsWith('image/')) throw new Error('Trang chưa trả về file ảnh hợp lệ.');
+  if (!response.ok) throw new Error(`Không lấy được ảnh (HTTP ${response.status} từ ${hostname}). Hãy tải ảnh trong tab rồi dùng Nhập kết quả có sẵn.`);
+  const type = (response.headers.get('content-type') || '').toLowerCase();
   const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.length) throw new Error(`Trang trả về ảnh rỗng (${hostname}).`);
   if (bytes.length > 18 * 1024 * 1024) throw new Error('Ảnh vượt quá 18 MB.');
+  if (!type.startsWith('image/') && !hasImageSignature(bytes)) {
+    throw new Error(`Trang chưa trả về file ảnh hợp lệ (${type || 'unknown'} từ ${hostname}).`);
+  }
   let binary = '';
   for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
   return btoa(binary);
@@ -241,7 +274,14 @@ async function dispatch(msg, sender) {
   if (msg.type === 'gemini-ready' || msg.type === 'aistudio-ready' || msg.type === 'canva-ready') {
     if (active?.tabId) await focusTaskTab(active.tabId);
     const { agent } = await context();
-    return post('payload', { task_id: active.id, lease: active.lease, agent });
+    const response = await post('payload', { task_id: active.id, lease: active.lease, agent });
+    if (response.task?.stage === 'theme-prompts' && !msg.capabilities?.includes('theme-prompts')) {
+      const error = 'Tab Gemini đang dùng mã tiện ích cũ. Tải lại FillColoring Browser Bridge và mở lại tác vụ.';
+      await report(active, { error, page_url: sender.url });
+      await chrome.storage.session.remove('active');
+      return { error, cancelled: true };
+    }
+    return response;
   }
   if (msg.id !== active.id) return { cancelled: true };
   if (msg.type === 'aistudio-reopen') {
@@ -290,6 +330,11 @@ async function dispatch(msg, sender) {
   }
   if (msg.type === 'gemini-result' || msg.type === 'aistudio-result' || msg.type === 'canva-result') {
     try {
+      if (msg.text !== undefined) {
+        const result = await report(active, { text: msg.text, page_url: sender.url });
+        await chrome.storage.session.remove('active');
+        return result;
+      }
       let raw = msg.image;
       if (!raw && msg.url) {
         raw = await imageData(msg.url);

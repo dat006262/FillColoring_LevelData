@@ -8,7 +8,7 @@ function worker(fetch) {
   const state = { connection: { token: 'test-token' }, active: { id: 'task', lease: 'lease', tabId: 7 } };
   let identities = 0;
   const sandbox = {
-    fetch, URL, AbortSignal, setInterval() {},
+    fetch, URL, AbortSignal, btoa, setInterval() {}, setTimeout() {},
     crypto: { randomUUID: () => `agent-${++identities}` },
     chrome: {
       storage: { session: {
@@ -27,6 +27,32 @@ function worker(fetch) {
 }
 
 const sender = { id: 'extension', tab: { id: 7 }, url: 'https://aistudio.google.com/prompts/test' };
+test('old Gemini content script cannot claim a text task', async () => {
+  const reports = [];
+  const { sandbox, state } = worker(async (url, options) => {
+    if (url.endsWith('/payload')) return { ok: true, json: async () => ({ task: { stage: 'theme-prompts' } }) };
+    reports.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ accepted: true }) };
+  });
+  sandbox.chrome.tabs = { get: async () => ({ id: 7 }), update: async () => {} };
+  const result = await sandbox.dispatch({ type: 'gemini-ready' }, { ...sender, url: 'https://gemini.google.com/app' });
+  assert.equal(result.cancelled, true);
+  assert.match(reports[0].error, /mã tiện ích cũ/);
+  assert.equal(state.active, undefined);
+});
+test('Gemini text result reaches server and releases active task', async () => {
+  const reports = [];
+  const { sandbox, state } = worker(async (url, options) => {
+    reports.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ accepted: true }) };
+  });
+  await sandbox.dispatch({ type: 'gemini-result', id: 'task', text: '["Sea", "Sky"]' },
+    { ...sender, url: 'https://gemini.google.com/app/chat' });
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].text, '["Sea", "Sky"]');
+  assert.equal(reports[0].image, undefined);
+  assert.equal(state.active, undefined);
+});
 test('server restart refreshes credentials and retries rejected request once', async () => {
   const token = 'new-server-token-123456789';
   let posts = 0;
@@ -179,4 +205,47 @@ test('live active task does not claim a queued task', async () => {
   sandbox.chrome.tabs = {get:async()=>({id:7})};
   await sandbox.tick();
   assert.deepEqual(calls,['payload']);
+});
+
+test('imageData accepts Google/Gemini/Canva image hosts and PNG octet-stream fallback', async () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const allowedUrls = [
+    'https://lh3.googleusercontent.com/gg-dl/sample=s1024',
+    'https://googleusercontent.com/image_generation_content/0',
+    'https://lh3.ggpht.com/sample-image',
+    'https://contribution.usercontent.google.com/download?id=1',
+    'https://lh3.google.com/u/2/d/sample',
+    'https://storage.googleapis.com/bucket/sample.png',
+    'https://encrypted-tbn0.gstatic.com/images?q=tbn:1',
+    'https://export-download.canva.com/sample.png'
+  ];
+  for (const url of allowedUrls) {
+    const { sandbox } = worker(async () => ({
+      ok: true,
+      headers: { get: () => 'application/octet-stream' },
+      arrayBuffer: async () => pngBytes.buffer
+    }));
+    const encoded = await sandbox.imageData(url);
+    assert.equal(encoded, Buffer.from(pngBytes).toString('base64'), url);
+  }
+});
+
+test('imageData rejects untrusted hosts, non-https URLs, and non-image HTML payloads with host details', async () => {
+  const { sandbox } = worker(async () => ({
+    ok: true,
+    headers: { get: () => 'text/html; charset=utf-8' },
+    arrayBuffer: async () => new TextEncoder().encode('<html>login</html>').buffer
+  }));
+  for (const badUrl of [
+    'http://lh3.googleusercontent.com/sample.png',
+    'https://googleusercontent.com.evil.test/sample.png',
+    'https://evilgoogle.com/sample.png',
+    'https://example.com/sample.png'
+  ]) {
+    await assert.rejects(sandbox.imageData(badUrl), /Ảnh không thuộc Gemini\/AI Studio\/Canva \(.+?\)/);
+  }
+  await assert.rejects(
+    sandbox.imageData('https://lh3.ggpht.com/login-redirect'),
+    /Trang chưa trả về file ảnh hợp lệ \(text\/html; charset=utf-8 từ lh3\.ggpht\.com\)/
+  );
 });

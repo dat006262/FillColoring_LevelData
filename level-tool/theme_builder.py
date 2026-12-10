@@ -88,12 +88,37 @@ def resolve_theme_info(raw_theme: str, catalog_state: dict[str, Any]) -> dict[st
     }
 
 
+DEFAULT_PROMPT_TEMPLATE = ('Tôi muốn tạo {count} prompt để tạo {count} bức tranh khác nhau chủ đề {theme}. '
+                           'Tranh square aspect ratio 1024x1024. cel shading, clean vector lines, bright colors.')
+
+
+def parse_theme_prompts(text: str, count: int) -> list[str]:
+    raw = text.strip()
+    if raw.startswith('```'):
+        lines = raw.splitlines()
+        if lines[-1].strip() == '```':
+            raw = '\n'.join(lines[1:-1])
+    try:
+        prompts = json.loads(raw)
+    except (ValueError, TypeError):
+        raise WorkflowError('Gemini chưa trả danh sách JSON hợp lệ. Xem phản hồi trong tab Gemini và thử lại.') from None
+    if not isinstance(prompts, list) or len(prompts) != count:
+        raise WorkflowError(f'Gemini phải trả đúng {count} prompt. Chưa bắt đầu tạo level.')
+    if any(not isinstance(p, str) or not p.strip() or len(p) > 6000 for p in prompts):
+        raise WorkflowError('Danh sách có prompt trống, không phải chữ hoặc dài quá 6000 ký tự.')
+    prompts = [p.strip() for p in prompts]
+    if len({' '.join(p.casefold().split()) for p in prompts}) != count:
+        raise WorkflowError('Gemini trả prompt trùng nhau. Chưa bắt đầu tạo level.')
+    return prompts
+
+
 def _default_draft() -> dict[str, Any]:
     return {
         'theme': '',
         'displayEn': '',
         'displayVn': '',
         'count': 5,
+        'promptTemplate': DEFAULT_PROMPT_TEMPLATE,
         'prompts': ['', '', '', '', ''],
         'priceType': 0,
         'price': 0,
@@ -249,6 +274,8 @@ class ThemeBatchManager:
             d = dict(self.draft)
             if 'theme' in data:
                 d['theme'] = str(data.get('theme') or '')[:80]
+            if 'promptTemplate' in data:
+                d['promptTemplate'] = str(data.get('promptTemplate') or '')[:12000]
             if 'displayEn' in data:
                 d['displayEn'] = str(data.get('displayEn') or '')[:80]
             if 'displayVn' in data:
@@ -373,6 +400,64 @@ class ThemeBatchManager:
         completed_units = sum(1.0 for it in items if it.get('status') in ('done', 'error', 'cancelled'))
         raw_prog = min(0.96, (completed_units + active_item_frac) / total * 0.96)
         self.job['progress'] = round(raw_prog, 4)
+
+    def generate_prompts_and_start(self, data: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            if self.job.get('status') == 'running':
+                raise WorkflowError('Tiến trình tạo chủ đề đang chạy.')
+            if not self.store.browser.status()['connected']:
+                raise WorkflowError('Hãy kết nối tiện ích Chrome trước khi lấy prompt từ Gemini.')
+            if 'theme-prompts' not in self.store.browser.status().get('capabilities', []):
+                raise WorkflowError('Tiện ích đang kết nối chưa hỗ trợ nhận prompt chữ. Trong đúng trình duyệt mở Gemini, vào chrome://extensions, Tải lại FillColoring Browser Bridge từ thư mục level-tool/chrome-extension, rồi tải lại Studio. Không cần gửi lại Gemini nếu đã có kết quả: dán mảng JSON vào mục Dán nhanh nhiều Prompt.')
+            self.save_draft(data)
+            self._check_ai_ready()
+            draft = json.loads(json.dumps(self.draft))
+            theme = draft['theme'].strip()
+            resolve_theme_info(theme, self.catalog_store.state())
+            template = draft['promptTemplate'].strip()
+            if '{count}' not in template or '{theme}' not in template:
+                raise WorkflowError('Prompt mẫu cần có {count} (số lượng) và {theme} (chủ đề).')
+            prompt = template.replace('{count}', str(draft['count'])).replace('{theme}', theme)
+            prompt += ('\n\nChỉ viết prompt, không tạo ảnh. Trả về duy nhất một mảng JSON gồm đúng '
+                       f'{draft["count"]} chuỗi prompt khác nhau, không có lời dẫn hay markdown. '
+                       'Mỗi chuỗi là một prompt hoàn chỉnh, tự chứa đầy đủ mô tả và phong cách yêu cầu.')
+            self.cancel_requested = False
+            self.job = _idle_job()
+            self.job.update(status='running', phase='prompts', themeRaw=theme,
+                            total=draft['count'], startedAt=now(),
+                            promptRequestId=f'theme-prompts-{time.time_ns()}',
+                            message='Đang mở Gemini để lấy danh sách prompt…')
+            self._persist()
+            request_id = self.job['promptRequestId']
+        threading.Thread(target=self._generate_prompts_worker, args=(draft, prompt, request_id), daemon=True).start()
+        return self.state()
+
+    def _generate_prompts_worker(self, draft: dict[str, Any], prompt: str, request_id: str) -> None:
+        try:
+            def progress(message):
+                with self.lock:
+                    if self.cancel_requested:
+                        self.store.browser.cancel(request_id)
+                    self.job['message'] = message
+            # progress also handles a stop arriving just before the bridge registers its request.
+            text, _ = self.store.browser.generate(
+                request_id, 'theme-prompts', 'theme', prompt, b'',
+                'https://gemini.google.com/app', self.store.settings().get('browser_email', ''), progress)
+            with self.lock:
+                if self.cancel_requested:
+                    raise WorkflowError('Đã dừng lấy prompt từ Gemini.')
+                self.job['promptResponse'] = text
+                self._persist()
+                draft['prompts'] = parse_theme_prompts(text, draft['count'])
+                self.save_draft(draft)
+                self.job['status'] = 'idle'
+                self.start_batch(draft)
+        except Exception as exc:
+            with self.lock:
+                self.job['status'] = 'cancelled' if self.cancel_requested else 'error'
+                self.job['message'] = str(exc)
+                self.job['finishedAt'] = now()
+                self._persist()
 
     def start_batch(self, data: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
@@ -664,6 +749,8 @@ class ThemeBatchManager:
         active_pid = ''
         with self.lock:
             self.cancel_requested = True
+            if self.job.get('phase') == 'prompts':
+                self.store.browser.cancel(self.job.get('promptRequestId', ''))
             for it in (self.job.get('items') or []):
                 if it.get('status') == 'running' and it.get('projectId'):
                     active_pid = it['projectId']

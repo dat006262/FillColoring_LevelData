@@ -37,7 +37,7 @@
   const send = () => findButton(/^(?:send(?: message)?|gửi(?: tin nhắn)?)(?:\s|$)|gửi lời nhắc|^gửi$|^send$/i);
   const stopping = () => findButton(/stop response|stop generating|dừng câu trả lời|dừng tạo|ngừng tạo/i);
   const responseRoots = () => [
-    ...document.querySelectorAll('model-response,[data-message-author-role="model"],.model-response')
+    ...querySelectorAllDeep('model-response,[data-message-author-role="model"],.model-response,[aria-label="Gemini"]')
   ].filter(visible);
 
   async function message(type, extra = {}) {
@@ -294,7 +294,6 @@
   async function run() {
     const marker = 'fillcoloring-submitted-' + task.id;
     const existing = sessionStorage.getItem(marker);
-    if (existing) throw new Error('Tab đã xử lý yêu cầu này trước đó. Không gửi lại để tránh tạo ảnh trùng; xem kết quả trong tab.');
     const banner = document.createElement('div');
     banner.id = 'fillcoloring-status';
     Object.assign(banner.style, {
@@ -305,12 +304,15 @@
     document.body.append(banner);
     await forceFocus();
     heartbeat = setInterval(() => message('gemini-progress', { message: phase }).catch(() => { /* Retry heartbeat; only explicit cancellation stops work. */ }), 2000);
+    if (!existing) {
     showStatus('Đang kiểm tra tài khoản Google…');
     await verifyAccount();
     await waitFor(editor, 40, 'Chưa thấy ô nhập Gemini. Hãy hoàn tất đăng nhập hoặc thông báo mở đầu trong tab.');
     if (responseRoots().length) throw new Error('Tab không phải cuộc trò chuyện mới. Chưa gửi ảnh để tránh trộn hội thoại.');
-    showStatus('Đang tải ảnh line vào Gemini…');
-    await attach();
+    if (task.stage !== 'theme-prompts') {
+      showStatus('Đang tải ảnh line vào Gemini…');
+      await attach();
+    }
     check();
     const box = editor();
     if (!box) throw new Error('Không tìm thấy ô nhập prompt.');
@@ -331,7 +333,31 @@
     sessionStorage.setItem(marker, 'sent');
     submit.click();
     await forceFocus();
+    }
+    if (task.stage === 'theme-prompts') {
+      showStatus('Gemini đang viết danh sách prompt cho chủ đề…');
+      let lastText = '', unchangedSince = 0;
+      const end = Date.now() + 12 * 60 * 1000;
+      while (Date.now() < end) {
+        check();
+        const root = responseRoots().at(-1);
+        const content = root?.querySelector('.markdown, .model-response-text, message-content') || root;
+        const text = (content?.innerText || '').trim();
+        if (text && !stopping()) {
+          if (text !== lastText) { lastText = text; unchangedSince = Date.now(); }
+          const hasCompletion = root?.querySelector('button[aria-label*="Copy"],button[aria-label*="copy"],button[aria-label*="Sao chép"],.response-footer');
+          if (hasCompletion && Date.now() - unchangedSince > 4000) {
+            await message('gemini-result', { text });
+            showStatus('Đã gửi danh sách prompt về Studio để tạo level.');
+            return;
+          }
+        } else { lastText = ''; unchangedSince = 0; }
+        await sleep(1000);
+      }
+      throw new Error('Hết thời gian chờ danh sách prompt Gemini. Hãy kiểm tra tab Gemini.');
+    }
     showStatus(task.stage === 'patch' ? 'Gemini đang vá nét…' : 'Gemini đang tô màu…');
+    const waitLabel = task.stage === 'patch' ? 'Gemini đang vá nét…' : 'Gemini đang tô màu…';
     let stable = '', stableAt = 0, result = null;
     const deadline = Date.now() + 12 * 60 * 1000;
     while (Date.now() < deadline) {
@@ -339,11 +365,13 @@
       const quota = quotaMessage();
       if (quota) throw new Error('Gemini web: ' + quota);
       const roots = responseRoots();
-      const images = roots.flatMap(root => [...root.querySelectorAll('generated-image img,.generated-image img,img')])
-        .filter(img => visible(img) && img.complete && img.naturalWidth >= 256 && img.naturalHeight >= 256);
+      const images = [...new Set(roots.flatMap(root => querySelectorAllDeep('img', root)))]
+        .filter(img => visible(img) && !img.closest?.('user-query,.user-query,[data-message-author-role="user"]') &&
+          img.complete && img.naturalWidth >= 256 && img.naturalHeight >= 256);
+      showStatus(`${waitLabel} (${roots.length} vùng trả lời, ${images.length} ảnh đã tải)`);
       const candidate = images.at(-1);
-      if (candidate && !stopping()) {
-        const src = candidate.currentSrc || candidate.src;
+      const src = candidate ? (candidate.currentSrc || candidate.src || '') : '';
+      if (candidate && src && !stopping()) {
         if (stable !== src) { stable = src; stableAt = Date.now(); }
         if (Date.now() - stableAt > 4000) { result = candidate; break; }
       } else { stable = ''; stableAt = 0; }
@@ -354,22 +382,57 @@
     showStatus('Đang đưa ảnh kết quả về Studio…');
     clearInterval(heartbeat);
     heartbeat = null;
-    const url = result.currentSrc || result.src;
-    if (url.startsWith('blob:') || url.startsWith('data:')) {
-      const canvas = document.createElement('canvas');
-      canvas.width = result.naturalWidth;
-      canvas.height = result.naturalHeight;
-      canvas.getContext('2d').drawImage(result, 0, 0);
-      await message('gemini-result', { image: canvas.toDataURL('image/png').split(',')[1] });
-    } else {
+    const url = result.currentSrc || result.src || '';
+    let imageBase64 = null;
+    if (url.startsWith('data:image/') && url.includes(';base64,')) {
+      const encoded = url.split(',')[1] || '';
+      if (encoded && encoded.length <= 24 * 1024 * 1024) imageBase64 = encoded;
+    }
+    if (!imageBase64) {
+      try {
+        if (typeof result.decode === 'function') await result.decode().catch(() => {});
+        const canvas = document.createElement('canvas');
+        canvas.width = result.naturalWidth;
+        canvas.height = result.naturalHeight;
+        canvas.getContext('2d').drawImage(result, 0, 0);
+        const dataUrl = canvas.toDataURL('image/png');
+        const encoded = dataUrl && dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+        if (encoded && encoded.length <= 24 * 1024 * 1024) imageBase64 = encoded;
+      } catch (_) {
+        imageBase64 = null;
+      }
+    }
+    if (!imageBase64 && url) {
+      try {
+        const resp = await fetch(url, { credentials: 'include' });
+        const type = (resp.headers.get('content-type') || '').toLowerCase();
+        if (resp.ok && (!type || type.startsWith('image/') || type.includes('octet-stream'))) {
+          const blob = await resp.blob();
+          const encoded = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          if (encoded && encoded.length <= 24 * 1024 * 1024) imageBase64 = encoded;
+        }
+      } catch (_) {
+        imageBase64 = null;
+      }
+    }
+    if (imageBase64) {
+      await message('gemini-result', { image: imageBase64 });
+    } else if (url) {
       await message('gemini-result', { url });
+    } else {
+      throw new Error('Không đọc được dữ liệu ảnh từ Gemini.');
     }
     showStatus('Đã lưu ảnh vào Studio. Quay lại công cụ để duyệt kết quả.');
   }
 
   async function start() {
     for (let i = 0; i < 15; i++) {
-      const answer = await chrome.runtime.sendMessage({ type: 'gemini-ready' }).catch(() => null);
+      const answer = await chrome.runtime.sendMessage({ type: 'gemini-ready', capabilities: ['theme-prompts'] }).catch(() => null);
       if (answer?.task) { task = answer.task; break; }
       await sleep(1000);
     }

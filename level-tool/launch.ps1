@@ -8,26 +8,12 @@ $url = 'http://127.0.0.1:8765'
 
 function Open-StudioBrowser($targetUrl) {
     $browserExe = $null
-    try {
-        $progId = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice' -ErrorAction SilentlyContinue).ProgId
-        if ($progId) {
-            $cmd = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\$progId\shell\open\command" -ErrorAction SilentlyContinue).'(default)'
-            if ($cmd -match '"([^"]+\.exe)"') {
-                $candidate = $matches[1]
-                if (Test-Path -LiteralPath $candidate) { $browserExe = $candidate }
-            }
-        }
-    } catch { }
 
     if (-not $browserExe) {
         $candidates = @(
             'C:\Program Files\Google\Chrome\Application\chrome.exe',
-            "$env:LOCALAPPDATA\CocCoc\Browser\Application\browser.exe",
-            'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
-            'C:\Program Files\Microsoft\Edge\Application\msedge.exe',
             'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
-            "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
-            'C:\Program Files\CocCoc\Browser\Application\browser.exe'
+            "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
         )
         foreach ($c in $candidates) {
             if (Test-Path -LiteralPath $c) { $browserExe = $c; break }
@@ -39,7 +25,7 @@ function Open-StudioBrowser($targetUrl) {
         # without jumping back to an existing window on Desktop 1.
         Start-Process -FilePath $browserExe -ArgumentList @('--new-window', $targetUrl)
     } else {
-        Start-Process $targetUrl
+        throw 'Khong tim thay Google Chrome. Hay cai Chrome de chay FillColoring Studio.'
     }
 }
 function Get-ServerRevision($dir) {
