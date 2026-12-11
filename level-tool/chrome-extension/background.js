@@ -56,7 +56,57 @@ async function post(route, data, refreshed = false) {
 
 async function report(active, data) {
   const { agent } = await context();
-  return post('report', { task_id: active.id, lease: active.lease, agent, ...data });
+  const res = await post('report', { task_id: active.id, lease: active.lease, agent, ...data });
+  if (res?.capture_now) captureAndUploadScreenshot(active?.tabId).catch(() => {});
+  return res;
+}
+
+async function captureTabPng(preferredTabId) {
+  try {
+    let tab = null;
+    if (preferredTabId) {
+      tab = await chrome.tabs.get(preferredTabId).catch(() => null);
+    }
+    if (!tab) {
+      const { active, studioWindowId } = await chrome.storage.session.get(['active', 'studioWindowId']);
+      if (active?.tabId) tab = await chrome.tabs.get(active.tabId).catch(() => null);
+      if (!tab && studioWindowId && chrome.tabs?.query) {
+        const tabs = await chrome.tabs.query({ windowId: studioWindowId, active: true }).catch(() => []);
+        tab = tabs[0] || null;
+      }
+      if (!tab && chrome.tabs?.query) {
+        const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+        tab = tabs[0] || null;
+      }
+    }
+    if (!tab || !chrome.tabs?.captureVisibleTab) return null;
+    if (!tab.active) {
+      await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+    }
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    if (!dataUrl || !dataUrl.includes(',')) return null;
+    return {
+      screenshot: dataUrl.split(',')[1],
+      page_url: tab.url || '',
+      title: tab.title || ''
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+async function captureAndUploadScreenshot(preferredTabId, errorText = '') {
+  const snap = await captureTabPng(preferredTabId);
+  if (!snap?.screenshot) return null;
+  const { agent } = await context();
+  await post('screenshot', {
+    agent,
+    screenshot: snap.screenshot,
+    page_url: snap.page_url,
+    title: snap.title,
+    error: errorText
+  }).catch(() => {});
+  return snap;
 }
 
 async function focusTaskTab(tabId) {
@@ -138,7 +188,8 @@ async function tick() {
         await focusTaskTab(active.tabId);
       }
       try {
-        await post('payload', { task_id: active.id, lease: active.lease, agent });
+        const payRes = await post('payload', { task_id: active.id, lease: active.lease, agent });
+        if (payRes?.capture_now) await captureAndUploadScreenshot(active.tabId);
       } catch (error) {
         if (error.status !== 400) throw error;
         const latest = await context();
@@ -150,14 +201,16 @@ async function tick() {
       if ((await context()).active) {
         try {
           await chrome.tabs.get(active.tabId);
+          return;
         } catch (_) {
           await report(active, { error: 'Tab tác vụ đã đóng. Hãy chạy lại bước hiện tại.' });
           await chrome.storage.session.remove('active');
         }
-        return;
       }
     }
-    const { task } = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2', 'aistudio-resilient-v3', 'aistudio-resilient-v4'] });
+    const pollRes = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2', 'aistudio-resilient-v3', 'aistudio-resilient-v4', 'gemini-attach-v3', 'screen-scan-v1'] });
+    if (pollRes?.capture_now) await captureAndUploadScreenshot();
+    const { task } = pollRes;
     if (!task) return;
     claimedTask = task;
     const url = new URL(task.url);
@@ -325,7 +378,12 @@ async function dispatch(msg, sender) {
     }
   }
   if (msg.type === 'gemini-error' || msg.type === 'aistudio-error' || msg.type === 'canva-error') {
-    await report(active, { error: msg.error, page_url: sender.url }).catch(() => {});
+    const snap = await captureTabPng(active.tabId);
+    await report(active, {
+      error: msg.error,
+      page_url: sender.url,
+      ...(snap?.screenshot ? { screenshot: snap.screenshot } : {})
+    }).catch(() => {});
     await chrome.storage.session.remove('active');
     return { ok: true };
   }

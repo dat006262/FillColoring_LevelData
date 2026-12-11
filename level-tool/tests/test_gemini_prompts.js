@@ -130,3 +130,38 @@ test('patch stage uses data URL directly without canvas re-encoding', async () =
   await ctx.collectImage();
   assert.deepEqual(JSON.parse(JSON.stringify(results)), [{ type: 'gemini-result', payload: { image: 'RElSRUNU' } }]);
 });
+
+test('hasReadyComposerAttachment ignores outside promo hero images and waits until composer upload progressbar finishes', () => {
+  const attachHelpers = source.slice(source.indexOf('  function composerRoot('), source.indexOf('  async function attach()'));
+  const root = { tag: 'composer' };
+  const box = { closest: () => root };
+  const promoImg = { currentSrc: 'https://gstatic.com/promo-banana.png', naturalWidth: 300, naturalHeight: 400, closest: () => null };
+  const composerThumb = { currentSrc: 'blob:https://gemini.google.com/preview-1', naturalWidth: 80, naturalHeight: 80, closest: () => null };
+  const spinner = { closest: () => null };
+
+  const runCheck = ({ uploading = false, inComposerImgs = [], chips = [] }) => {
+    const ctx = {
+      document: {},
+      task: { filename: 'animal_patch_input.png' },
+      visible: () => true,
+      editor: () => box,
+      querySelectorAllDeep: (sel, scope) => {
+        if (sel.includes('progressbar')) return uploading ? [spinner] : [];
+        if (sel.includes('[title]')) return [];
+        if (sel.includes('attachment-chip')) return chips;
+        if (sel === 'img') return scope === root ? inComposerImgs : [promoImg, ...inComposerImgs];
+        return [];
+      }
+    };
+    vm.createContext(ctx);
+    vm.runInContext(attachHelpers, ctx);
+    return ctx.hasReadyComposerAttachment(new Set());
+  };
+
+  // Promo cards outside composer must NEVER trigger ready
+  assert.equal(runCheck({ uploading: false, inComposerImgs: [] }), false);
+  // Active upload spinner inside composer must keep waiting
+  assert.equal(runCheck({ uploading: true, inComposerImgs: [composerThumb] }), false);
+  // Once upload spinner clears and preview is inside composer, ready = true
+  assert.equal(runCheck({ uploading: false, inComposerImgs: [composerThumb] }), true);
+});

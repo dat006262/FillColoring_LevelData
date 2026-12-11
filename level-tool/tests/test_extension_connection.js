@@ -259,3 +259,20 @@ test('studio-heartbeat from an old Studio tab does not overwrite a refreshed con
   assert.equal(state.connection.token, 'fresh-refreshed-token-1234567890');
   assert.equal(state.studioWindowId, 12);
 });
+
+test('aistudio-error automatically captures and attaches visible tab screenshot', async () => {
+  const reports = [];
+  const { sandbox, state } = worker(async (_url, options) => {
+    reports.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ accepted: true }) };
+  });
+  sandbox.chrome.tabs = {
+    get: async id => ({ id, windowId: 5, active: true, url: 'https://aistudio.google.com/prompts/test', title: 'AI Studio' }),
+    captureVisibleTab: async () => 'data:image/png;base64,U0NSRUVOU0hPVA=='
+  };
+  await sandbox.dispatch({ type: 'aistudio-error', id: 'task', error: 'Quota exceeded' }, sender);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].error, 'Quota exceeded');
+  assert.equal(reports[0].screenshot, 'U0NSRUVOU0hPVA==');
+  assert.equal(state.active, undefined);
+});

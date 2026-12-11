@@ -120,3 +120,5 @@ Người dùng có thể chạy riêng bất kỳ bước nào bằng các nút 
    - Hệ thống đã cấu hình bộ lọc chấp nhận dải xám khử răng cưa `hist[:140]`. Khi Chrome tải file PNG về `Downloads`, server Python sẽ tự động phát hiện và nạp thẳng vào Studio.
 3. **Mất kết nối tiện ích**:
    - Kiểm tra xem tab Studio (`http://127.0.0.1:8765`) có đang mở trong cùng trình duyệt Chrome đã cài tiện ích hay không.
+4. **Tự động quét màn hình khi treo / lỗi giao diện (Không nhờ người dùng chụp màn hình)**:
+   - Khi bất kỳ bước nào trên AI Studio, Canva hoặc Gemini đứng quá thời gian hoặc báo lỗi bất thường, kích hoạt ngay skill **`screen-scanner`** (`.agent/skills/screen-scanner/SKILL.md`) để tự chụp cửa sổ Chrome ra thư mục `scratch/`, dùng `read_file` quan sát trực tiếp giao diện và tự sửa selector/luồng xử lý.

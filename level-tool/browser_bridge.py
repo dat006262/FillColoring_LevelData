@@ -57,6 +57,54 @@ class BrowserBridge:
         self.agent = None
         self.capabilities = []
         self.requests = {}
+        self.capture_wanted = False
+        self.capture_event = threading.Event()
+        self.last_screenshot = None
+
+    def consume_capture_flag(self):
+        with self.lock:
+            if self.capture_wanted:
+                self.capture_wanted = False
+                return True
+            return False
+
+    def save_screenshot(self, agent, screenshot_b64, page_url=None, title=None, error=None):
+        if not isinstance(agent, str) or len(agent) < 10 or len(agent) > 100:
+            raise BrowserError('Mã kết nối Chrome không hợp lệ.')
+        try:
+            raw = base64.b64decode(str(screenshot_b64 or ''), validate=True)
+        except (ValueError, TypeError):
+            raise BrowserError('Ảnh chụp màn hình không hợp lệ.') from None
+        if not raw or len(raw) > 18 * 1024 * 1024:
+            raise BrowserError('Ảnh chụp màn hình trống hoặc vượt 18 MB.')
+        with self.lock:
+            self.last_seen = time.monotonic()
+            self.last_screenshot = {
+                'bytes': raw,
+                'page_url': str(page_url or '')[:1000],
+                'title': str(title or '')[:300],
+                'error': str(error or '')[:1000],
+                'captured_at': time.time(),
+            }
+            self.capture_event.set()
+        return {'ok': True, 'size': len(raw)}
+
+    def request_live_capture(self, wait_seconds=12):
+        with self.lock:
+            if not self.status()['connected']:
+                raise BrowserError('Chrome chưa kết nối với Studio.')
+            if 'screen-scan-v1' not in self.capabilities:
+                raise BrowserError('Tiện ích Chrome đang ở bản cũ (chưa Reload bản 1.2.28 hỗ trợ screen-scan-v1).')
+            self.capture_event.clear()
+            self.capture_wanted = True
+        if not self.capture_event.wait(max(1, min(30, float(wait_seconds)))):
+            with self.lock:
+                self.capture_wanted = False
+            raise BrowserError('Hết thời gian chờ Chrome gửi ảnh chụp tab hiện tại.')
+        with self.lock:
+            if not self.last_screenshot:
+                raise BrowserError('Không nhận được dữ liệu ảnh chụp từ Chrome.')
+            return dict(self.last_screenshot)
 
     def status(self):
         with self.lock:
@@ -84,11 +132,16 @@ class BrowserBridge:
                     return copy.deepcopy(request['payload'])
             return None
 
-    def report(self, task_id, lease, agent, message=None, image=None, error=None, page_url=None, text=None):
+    def report(self, task_id, lease, agent, message=None, image=None, error=None, page_url=None, text=None, screenshot=None):
         with self.lock:
             request = self.requests.get(task_id)
             if not request or request['payload']['lease'] != lease or request['agent'] != agent:
                 raise BrowserError('Tác vụ trình duyệt không còn hợp lệ.')
+            if screenshot:
+                try:
+                    self.save_screenshot(agent, screenshot, page_url=page_url, error=error)
+                except BrowserError:
+                    pass
             if request['event'].is_set():
                 return {'accepted': False, 'cancelled': True}
             self.last_seen = time.monotonic()
@@ -118,7 +171,10 @@ class BrowserBridge:
                 request['event'].set()
             if message:
                 request['message'] = str(message)[:500]
-            return {'accepted': True, 'cancelled': False}
+            reply = {'accepted': True, 'cancelled': False}
+            if self.consume_capture_flag():
+                reply['capture_now'] = True
+            return reply
 
     def payload(self, task_id, lease, agent):
         with self.lock:
@@ -126,6 +182,7 @@ class BrowserBridge:
             if (not request or request['event'].is_set() or request['payload']['lease'] != lease
                     or request['agent'] != agent):
                 raise BrowserError('Tác vụ đã kết thúc hoặc không thuộc phiên Chrome này.')
+            self.last_seen = time.monotonic()
             return copy.deepcopy(request['payload'])
 
     def cancel(self, project_id):

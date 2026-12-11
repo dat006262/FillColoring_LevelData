@@ -188,3 +188,41 @@ test('stopButton and isGeneratingStatus detect AI Studio Stop/Thinking/Running w
   assert.equal(idleCtx.runButton(), idleRunBtn);
   assert.equal(idleCtx.isGeneratingStatus(), false);
 });
+
+test('getGeneratedImages accepts model turn image with accompanying text, outer form, or pre-mounted turn container', () => {
+  const imgSnippet = source.slice(source.indexOf('  function closestDeep('), source.indexOf('  const AI_STUDIO_ERROR_PATTERNS ='));
+  const oldTurn = { id: 'old-turn' };
+  const latestTurn = { id: 'latest-turn', innerText: 'Here is your sea otter illustration:' };
+  const oldImg = {
+    complete: true, naturalWidth: 1024, naturalHeight: 1024, currentSrc: 'https://lh3.googleusercontent.com/old',
+    closest: sel => (sel.includes('ms-chat-turn') ? oldTurn : null), parentElement: null
+  };
+  const userImg = {
+    complete: true, naturalWidth: 1024, naturalHeight: 1024, currentSrc: 'https://lh3.googleusercontent.com/user',
+    closest: sel => (sel.includes('.user-turn') ? {} : null), parentElement: null
+  };
+  const newImgWithTextAndForm = {
+    complete: true, naturalWidth: 1024, naturalHeight: 1024, currentSrc: 'data:image/png;base64,OTTER',
+    closest: sel => (sel.includes('ms-chat-turn') ? latestTurn : sel === 'form' ? {} : null), parentElement: null
+  };
+  const ctx = {
+    document: {},
+    visible: () => true,
+    querySelectorAllDeep: sel => {
+      if (sel.includes('ms-chat-turn')) return [oldTurn, latestTurn];
+      if (sel === 'img') return [oldImg, userImg, newImgWithTextAndForm];
+      return [];
+    }
+  };
+  vm.createContext(ctx);
+  vm.runInContext(imgSnippet, ctx);
+  // Even if latestTurn was pre-mounted in beforeTurns and wrapped in <form> with text, newImg is returned while oldImg & userImg are excluded
+  const found = ctx.getGeneratedImages(
+    new Set([oldImg]),
+    new Set([oldImg.currentSrc]),
+    new Set([oldTurn, latestTurn]),
+    new Set()
+  );
+  assert.equal(found.length, 1);
+  assert.equal(found[0], newImgWithTextAndForm);
+});

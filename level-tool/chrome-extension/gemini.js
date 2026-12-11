@@ -24,15 +24,17 @@
     return results;
   }
 
-  const buttons = () => [
-    ...document.querySelectorAll('button,[role="button"],[role="menuitem"],.mat-mdc-menu-item,mat-menu-item')
-  ].filter(visible);
+  const buttons = () => [...new Set([
+    ...document.querySelectorAll('button,[role="button"],[role="menuitem"],.mat-mdc-menu-item,mat-menu-item'),
+    ...querySelectorAllDeep('button,[role="button"],[role="menuitem"]', document)
+  ])].filter(visible);
 
   const findButton = regex => buttons().find(el => regex.test(label(el)));
 
-  const editor = () => [
-    ...document.querySelectorAll('rich-textarea [contenteditable="true"],div[contenteditable="true"][role="textbox"],.ql-editor[contenteditable="true"]')
-  ].find(visible);
+  const editor = () => querySelectorAllDeep(
+    'rich-textarea [contenteditable="true"],div[contenteditable="true"][role="textbox"],.ql-editor[contenteditable="true"]',
+    document
+  ).find(visible);
 
   const send = () => findButton(/^(?:send(?: message)?|gửi(?: tin nhắn)?)(?:\s|$)|gửi lời nhắc|^gửi$|^send$/i);
   const stopping = () => findButton(/stop response|stop generating|dừng câu trả lời|dừng tạo|ngừng tạo/i);
@@ -178,8 +180,86 @@
     return items.find(el => /tải (?:tệp|tập tin) lên|tải (?:tệp|tập tin)|upload (?:file|from computer)/i.test(label(el)));
   }
 
+  function composerRoot(box = editor()) {
+    return box?.closest?.('input-area-v2, .input-area-container, .input-area, fieldset, form, [role="region"], mat-form-field')
+      || box?.closest?.('rich-textarea')?.parentElement?.parentElement
+      || box?.parentElement?.parentElement?.parentElement
+      || null;
+  }
+
+  function closeOpenMenus(box = editor()) {
+    try {
+      const backdrops = [...document.querySelectorAll('.cdk-overlay-backdrop')].filter(visible);
+      for (const bd of backdrops) bd.click();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      if (box) {
+        box.focus();
+        box.click();
+      }
+    } catch (_) {}
+  }
+
+  function hasReadyComposerAttachment(oldComposerImgs, filenameTarget = task?.filename) {
+    const box = editor();
+    const root = composerRoot(box);
+    const scope = root || document;
+    const uploading = querySelectorAllDeep('[role="progressbar"], mat-progress-spinner, mat-spinner, .loading-spinner', scope)
+      .some(el => visible(el) && !el.closest?.('model-response'));
+    if (uploading) return false;
+
+    if (filenameTarget) {
+      const hasName = querySelectorAllDeep('[title],[aria-label]', scope).some(el => {
+        if (!visible(el) || el.closest?.('model-response')) return false;
+        const t = (el.getAttribute?.('title') || '') + ' ' + (el.getAttribute?.('aria-label') || '');
+        return t.includes(filenameTarget);
+      });
+      if (hasName) return true;
+    }
+
+    const chips = querySelectorAllDeep(
+      'attachment-chip, .attachment-container, .file-preview, .uploaded-image, .xap-filed-upload-preview, [data-test-id*="attachment"], [data-test-id*="file"]',
+      scope
+    ).filter(el => visible(el) && !el.closest?.('model-response'));
+    if (chips.length) return true;
+
+    // Only count preview <img> inside the composer container, never promotional hero cards floating on the landing page.
+    if (root) {
+      const thumbs = querySelectorAllDeep('img', root).filter(img => {
+        if (!visible(img) || img.closest?.('model-response')) return false;
+        const src = img.currentSrc || img.src || '';
+        if (!src || (oldComposerImgs && oldComposerImgs.has(src))) return false;
+        return (img.naturalWidth >= 32 && img.naturalHeight >= 32) || src.startsWith('blob:') || src.startsWith('data:image/');
+      });
+      if (thumbs.length) return true;
+    }
+    return false;
+  }
+
+  function dispatchPasteAndDrop(dt) {
+    const box = editor();
+    if (!box) return;
+    const promptContainer = composerRoot(box) || box.parentElement;
+    try {
+      box.focus();
+      box.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+    } catch (_) {}
+    try {
+      const dropTarget = promptContainer || box;
+      dropTarget.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      dropTarget.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      dropTarget.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    } catch (_) {}
+  }
+
   async function attach() {
-    const oldImages = new Set([...document.images].map(img => img.currentSrc || img.src));
+    // Allow initial landing/promo splash hydration to settle before interacting with the composer
+    await sleep(1000);
+    const initialRoot = composerRoot(editor());
+    const oldComposerImgs = new Set(
+      (initialRoot ? querySelectorAllDeep('img', initialRoot) : [])
+        .map(img => img.currentSrc || img.src)
+        .filter(Boolean)
+    );
     const bytes = Uint8Array.from(atob(task.image), c => c.charCodeAt(0));
     const file = new File([bytes], task.filename, { type: 'image/png' });
     const dt = new DataTransfer();
@@ -250,45 +330,35 @@
       }
     }
 
-    // B) Also try Drag & Drop and Paste on the editor / container as backup
-    const box = editor();
-    const promptContainer = box?.closest('form, [role="region"], mat-form-field, .input-area') || box?.parentElement;
+    // Close any opened + menu/backdrop BEFORE focusing editor or dispatching paste/drop
+    closeOpenMenus(editor());
+    await sleep(300);
 
-    if (!attached && box) {
-      try {
-        const dropTarget = promptContainer || box;
-        dropTarget.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
-        dropTarget.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
-        dropTarget.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-      } catch (_) {}
-
-      try {
-        box.focus();
-        box.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
-      } catch (_) {}
+    // B) If no file input handled it, dispatch Paste + Drag & Drop onto the focused editor/composer
+    if (!attached) {
+      dispatchPasteAndDrop(dt);
     }
 
-    // Close any opened menus by focusing the editor
-    if (box) {
-      await sleep(300);
-      box.focus();
-      box.click();
-    }
-
-    // Wait for attachment preview thumbnail or file name to appear
+    // Wait for composer-scoped attachment preview (and upload spinner completion), retrying paste if ignored during splash hydration
     showStatus('Đang chờ Gemini nhận ảnh đính kèm…');
+    const attachStart = Date.now();
+    let pasteRetries = 0;
     await waitFor(() => {
-      const thumbnails = [...document.querySelectorAll('img')].filter(img =>
-        visible(img) && !img.closest('model-response') && img.naturalWidth >= 100 && !oldImages.has(img.currentSrc || img.src)
-      );
-      const filename = [...document.querySelectorAll('[title],[aria-label]')].some(el =>
-        (el.getAttribute('title') || el.getAttribute('aria-label') || '').includes(task.filename)
-      );
-      const chips = [...document.querySelectorAll('attachment-chip,[role="progressbar"],.attachment-container,.file-preview,.uploaded-image')].filter(visible);
-      return thumbnails.length || filename || chips.length;
+      if (hasReadyComposerAttachment(oldComposerImgs)) return true;
+      const elapsed = Date.now() - attachStart;
+      if (pasteRetries < 3 && elapsed >= (pasteRetries + 1) * 4500) {
+        pasteRetries++;
+        closeOpenMenus(editor());
+        dispatchPasteAndDrop(dt);
+      }
+      return false;
     }, 60, 'Gemini chưa nhận ảnh đính kèm. Chưa gửi prompt; kiểm tra tab Gemini.');
 
-    if (editor()) editor().click();
+    await sleep(400);
+    if (editor()) {
+      editor().focus();
+      editor().click();
+    }
   }
 
   async function run() {
@@ -318,13 +388,20 @@
     if (!box) throw new Error('Không tìm thấy ô nhập prompt.');
     box.focus();
     await forceFocus();
-    // Clear any residual content before typing prompt
-    document.execCommand('selectAll', false, null);
-    document.execCommand('insertText', false, task.prompt);
-    if (!box.textContent.includes(task.prompt.slice(0, 30))) {
-      box.textContent = task.prompt;
-      box.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+    const fillEditorText = (targetBox) => {
+      if (!targetBox) return;
+      targetBox.focus();
+      if ((targetBox.textContent || '').trim().length > 0) {
+        document.execCommand('selectAll', false, null);
+      }
+      document.execCommand('insertText', false, task.prompt);
+      if (!(targetBox.textContent || '').includes(task.prompt.slice(0, 30))) {
+        targetBox.textContent = task.prompt;
+        targetBox.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    };
+
+    fillEditorText(box);
     const submit = await waitFor(() => {
       const b = send();
       return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' ? b : null;
@@ -333,6 +410,42 @@
     sessionStorage.setItem(marker, 'sent');
     submit.click();
     await forceFocus();
+
+    // Confirm the prompt actually launched a turn (do not hang 12 minutes at 0 responses if landing splash swallowed click)
+    const hasConversationStarted = () => {
+      if (responseRoots().length > 0 || stopping()) return true;
+      const queries = querySelectorAllDeep('user-query, .user-query, [data-message-author-role="user"]', document).filter(visible);
+      return queries.length > 0;
+    };
+    const sendStart = Date.now();
+    let sendRetried = 0;
+    while (Date.now() - sendStart < 25000) {
+      check();
+      if (hasConversationStarted()) break;
+      const elapsed = Date.now() - sendStart;
+      if (sendRetried < 2 && elapsed >= (sendRetried + 1) * 6000) {
+        sendRetried++;
+        const curBox = editor();
+        if (curBox && !(curBox.textContent || '').includes(task.prompt.slice(0, 20))) {
+          fillEditorText(curBox);
+          await sleep(300);
+        }
+        const curSend = send();
+        if (curSend && !curSend.disabled && curSend.getAttribute('aria-disabled') !== 'true') {
+          curSend.click();
+        } else if (curBox) {
+          curBox.focus();
+          const enterOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+          curBox.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
+          curBox.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
+        }
+      }
+      await sleep(500);
+    }
+    if (!hasConversationStarted()) {
+      sessionStorage.removeItem(marker);
+      throw new Error('Gemini chưa nhận lệnh gửi sau 25 giây (có thể vướng màn hình giới thiệu). Sẽ tự mở lại để thử lại.');
+    }
     }
     if (task.stage === 'theme-prompts') {
       showStatus('Gemini đang viết danh sách prompt cho chủ đề…');

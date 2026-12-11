@@ -286,30 +286,78 @@
     if (box) box.focus();
   }
 
+  function closestDeep(el, selector) {
+    let cur = el;
+    while (cur && cur !== document) {
+      if (typeof cur.closest === 'function') {
+        const hit = cur.closest(selector);
+        if (hit) return hit;
+      }
+      const root = typeof cur.getRootNode === 'function' ? cur.getRootNode() : null;
+      cur = root && root.host ? root.host : cur.parentElement;
+    }
+    return null;
+  }
+
   function isModelOutput(el) {
-    if (el.closest('ms-prompt-input, .prompt-box, .input-area, ms-composer, form, .user-turn, [data-role="user"], [data-turn-role="user"]')) {
+    if (closestDeep(el, 'ms-prompt-input, .prompt-box, .input-area, ms-composer, .user-turn, [data-role="user"], [data-turn-role="user"]')) {
       return false;
     }
-    if (el.closest('nav, aside, header, .user-avatar, ms-user-avatar, [role="banner"], .history, ms-history-panel')) {
+    if (closestDeep(el, 'nav, aside, header, .user-avatar, ms-user-avatar, [role="banner"], .history, ms-history-panel, #fillcoloring-aistudio-status, [role="dialog"], mat-snack-bar-container')) {
       return false;
     }
     return true;
   }
 
-  function getGeneratedImages(beforeElements, beforeSrcs, beforeTurns) {
-    const all = querySelectorAllDeep('img');
-    return all.filter(img => {
+  const TURN_SELECTOR = 'ms-chat-turn, ms-model-turn, .model-turn, [data-role="model"], [data-turn-role="model"]';
+
+  function scrollLatestOutputIntoView() {
+    try {
+      const turns = querySelectorAllDeep(TURN_SELECTOR).filter(el => visible(el) && isModelOutput(el));
+      const latestTurn = turns.at(-1);
+      if (latestTurn && typeof latestTurn.scrollIntoView === 'function') {
+        latestTurn.scrollIntoView({ block: 'end', inline: 'nearest' });
+      }
+      const mediaChunks = querySelectorAllDeep('ms-image-chunk, ms-media-chunk, img', latestTurn || document)
+        .filter(el => isModelOutput(el));
+      const latestMedia = mediaChunks.at(-1);
+      if (latestMedia && typeof latestMedia.scrollIntoView === 'function') {
+        latestMedia.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    } catch (_) {}
+  }
+
+  function getGeneratedImages(beforeElements, beforeSrcs, beforeTurns, beforeCanvases) {
+    const allTurns = querySelectorAllDeep(TURN_SELECTOR);
+    const latestTurn = allTurns.at(-1) || null;
+    const allImgs = querySelectorAllDeep('img');
+    const matchedImgs = allImgs.filter(img => {
       if (!visible(img) || !isModelOutput(img)) return false;
-      if (!img.complete || img.naturalWidth < 200 || img.naturalHeight < 200) return false;
-      const src = img.currentSrc || img.src;
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (!img.complete || w < 180 || h < 180) return false;
+      const src = img.currentSrc || img.src || img.getAttribute?.('src') || '';
       if (!src) return false;
       if (beforeSrcs && beforeSrcs.has(src)) return false;
-      if (beforeElements && beforeElements.has(img)) {
-        if (beforeSrcs && beforeSrcs.has(src)) return false;
-      }
+      if (beforeElements && beforeElements.has(img) && beforeSrcs && beforeSrcs.has(src)) return false;
       if (beforeTurns && beforeTurns.size > 0) {
-        const turn = img.closest('ms-chat-turn, ms-model-turn, .model-turn, [data-role="model"], [data-turn-role="model"], ms-chunk-renderer');
-        if (turn && beforeTurns.has(turn)) return false;
+        const turn = closestDeep(img, TURN_SELECTOR);
+        // Never reject a brand-new image inside the newest/last turn even if AI Studio pre-mounted its turn container
+        if (turn && turn !== latestTurn && beforeTurns.has(turn)) return false;
+      }
+      return true;
+    });
+    if (matchedImgs.length > 0) return matchedImgs;
+
+    // Fallback: check if AI Studio rendered the generated image onto a <canvas> inside the model output
+    const allCanvases = querySelectorAllDeep('canvas');
+    return allCanvases.filter(cv => {
+      if (!visible(cv) || !isModelOutput(cv)) return false;
+      if ((cv.width || 0) < 200 || (cv.height || 0) < 200) return false;
+      if (beforeCanvases && beforeCanvases.has(cv)) return false;
+      if (beforeTurns && beforeTurns.size > 0) {
+        const turn = closestDeep(cv, TURN_SELECTOR);
+        if (turn && turn !== latestTurn && beforeTurns.has(turn)) return false;
       }
       return true;
     });
@@ -519,8 +567,9 @@
         AI_STUDIO_ERROR_PATTERNS.some(pattern => pattern.test(txt));
     }));
     const beforeRunElements = new Set(querySelectorAllDeep('img'));
-    const beforeRunSrcs = new Set(querySelectorAllDeep('img').map(img => img.currentSrc || img.src).filter(Boolean));
-    const beforeModelTurns = new Set(querySelectorAllDeep('ms-chat-turn, ms-model-turn, .model-turn, [data-role="model"], [data-turn-role="model"], ms-chunk-renderer'));
+    const beforeRunSrcs = new Set(querySelectorAllDeep('img').map(img => img.currentSrc || img.src || img.getAttribute?.('src') || '').filter(Boolean));
+    const beforeModelTurns = new Set(querySelectorAllDeep(TURN_SELECTOR));
+    const beforeRunCanvases = new Set(querySelectorAllDeep('canvas'));
 
     check();
     if (task.stage === 'origin') {
@@ -563,7 +612,7 @@
       check();
       if (await retryInternalError(marker, previousErrors)) return;
       checkFatalError();
-      if (isGeneratingStatus() || getGeneratedImages(beforeRunElements, beforeRunSrcs, beforeModelTurns).length > 0) {
+      if (isGeneratingStatus() || getGeneratedImages(beforeRunElements, beforeRunSrcs, beforeModelTurns, beforeRunCanvases).length > 0) {
         generationStarted = true;
         break;
       }
@@ -610,12 +659,19 @@
         // AI Studio đã dừng tạo ảnh (không còn nút Stop, không còn spinner)
         if (generationStarted || elapsedSec >= 6) {
           showStatus(`AI Studio đã xử lý xong (${elapsedSec}s). Đang kiểm tra ảnh mới…`);
-          const candidates = getGeneratedImages(beforeRunElements, beforeRunSrcs, beforeModelTurns);
+          scrollLatestOutputIntoView();
+          const candidates = getGeneratedImages(beforeRunElements, beforeRunSrcs, beforeModelTurns, beforeRunCanvases);
           const candidate = candidates.at(-1);
+          const isCanvasCandidate = candidate && candidate.tagName === 'CANVAS';
+          const candW = isCanvasCandidate ? (candidate.width || 0) : (candidate ? (candidate.naturalWidth || candidate.width || 0) : 0);
+          const candH = isCanvasCandidate ? (candidate.height || 0) : (candidate ? (candidate.naturalHeight || candidate.height || 0) : 0);
+          const candReady = candidate && (isCanvasCandidate || candidate.complete) && candW >= 180 && candH >= 180;
 
-          if (candidate && candidate.complete && candidate.naturalWidth >= 200 && candidate.naturalHeight >= 200) {
+          if (candReady) {
             idleAfterGenSince = 0;
-            const src = candidate.currentSrc || candidate.src;
+            const src = isCanvasCandidate
+              ? `canvas:${candW}x${candH}`
+              : (candidate.currentSrc || candidate.src || candidate.getAttribute?.('src') || '');
             if (stable !== src) {
               stable = src;
               stableAt = Date.now();
@@ -631,7 +687,17 @@
             if (generationStarted) {
               if (!idleAfterGenSince) idleAfterGenSince = Date.now();
               if (Date.now() - idleAfterGenSince >= 45000) {
-                throw new Error('AI Studio đã chạy xong nhưng không xuất ảnh sau 45 giây (có thể trả chữ hoặc bị chặn).');
+                const latestTurn = querySelectorAllDeep(TURN_SELECTOR).at(-1);
+                const turnTxt = ((latestTurn?.innerText || latestTurn?.textContent || '').replace(/\s+/g, ' ').trim()).slice(0, 220);
+                const debugImgs = querySelectorAllDeep('img').map(im => {
+                  const s = (im.currentSrc || im.src || '').slice(0, 36);
+                  return `${im.naturalWidth}x${im.naturalHeight}:vis=${visible(im)}:mod=${isModelOutput(im)}:oldSrc=${beforeRunSrcs.has(im.currentSrc || im.src || '')}:${s}`;
+                }).slice(-5).join('; ');
+                throw new Error(
+                  'AI Studio đã chạy xong nhưng không xuất ảnh sau 45 giây.'
+                  + (turnTxt ? ` Phản hồi model: "${turnTxt}".` : '')
+                  + (debugImgs ? ` [DOM imgs: ${debugImgs}]` : '')
+                );
               }
             }
           }
@@ -647,17 +713,27 @@
     clearInterval(heartbeat);
     heartbeat = null;
 
-    const url = result.currentSrc || result.src;
+    const isCanvasResult = result.tagName === 'CANVAS';
+    const url = isCanvasResult ? '' : (result.currentSrc || result.src || result.getAttribute?.('src') || '');
     let imageBase64 = null;
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = result.naturalWidth;
-      canvas.height = result.naturalHeight;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(result, 0, 0);
-      imageBase64 = canvas.toDataURL('image/png').split(',')[1];
-    } catch (_) {
-      imageBase64 = null;
+    if (!isCanvasResult && url.startsWith('data:image/') && url.includes(';base64,')) {
+      imageBase64 = url.split(',')[1] || null;
+    }
+    if (!imageBase64) {
+      try {
+        if (isCanvasResult) {
+          imageBase64 = result.toDataURL('image/png').split(',')[1];
+        } else {
+          const canvas = document.createElement('canvas');
+          canvas.width = result.naturalWidth || result.width;
+          canvas.height = result.naturalHeight || result.height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(result, 0, 0);
+          imageBase64 = canvas.toDataURL('image/png').split(',')[1];
+        }
+      } catch (_) {
+        imageBase64 = null;
+      }
     }
     if (!imageBase64) {
       try {

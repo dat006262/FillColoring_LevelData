@@ -185,6 +185,21 @@ class BridgeTests(unittest.TestCase):
         self.assertIn('thời gian',self.errors[0])
         self.assertIsNone(self.bridge.poll(AGENT))
 
+    def test_live_screen_capture_and_error_screenshot_roundtrip(self):
+        self.bridge.poll(AGENT, ['screen-scan-v1'])
+        captured = []
+        t = threading.Thread(target=lambda: captured.append(self.bridge.request_live_capture(wait_seconds=3)))
+        t.start()
+        for _ in range(100):
+            if self.bridge.consume_capture_flag():
+                break
+            time.sleep(.01)
+        self.bridge.save_screenshot(AGENT, base64.b64encode(self.raw).decode(), page_url='https://aistudio.google.com/prompts/new_chat', title='AI Studio')
+        t.join(3)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(captured[0]['bytes'], self.raw)
+        self.assertEqual(captured[0]['title'], 'AI Studio')
+
 
 class BrowserWorkflowTests(unittest.TestCase):
     def test_browser_without_key_and_never_calls_api(self):

@@ -88,6 +88,19 @@ def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
                     with store.lock:
                         return self.send({'projects': store.list(), 'jobs': store.jobs, 'settings': store.settings(),
                                           'browser': store.browser.status(), 'app_version': APP_VERSION})
+                if path == '/api/browser/last-screenshot':
+                    with store.browser.lock:
+                        snap = dict(store.browser.last_screenshot) if store.browser.last_screenshot else None
+                    if not snap:
+                        return self.send({'error': 'Chưa có ảnh chụp màn hình nào được ghi nhận.'}, 404)
+                    return self.send({
+                        'ok': True,
+                        'page_url': snap['page_url'],
+                        'title': snap['title'],
+                        'error': snap['error'],
+                        'captured_at': snap['captured_at'],
+                        'screenshot': base64.b64encode(snap['bytes']).decode('ascii'),
+                    })
                 if path == '/api/catalog/state':
                     return self.send(catalog.state())
                 if path == '/api/creator/state':
@@ -149,11 +162,29 @@ def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
                     if any(name in browser_agent for name in ('coccoc', 'edg/', 'opr/')):
                         raise BrowserError('Studio chỉ chạy tác vụ trong Google Chrome. Hãy mở Studio và tiện ích bằng Google Chrome.')
                     result = {'task': store.browser.poll(data.get('agent'), data.get('capabilities'))}
+                    if store.browser.consume_capture_flag():
+                        result['capture_now'] = True
                 elif path == '/api/browser/payload':
                     result = {'task': store.browser.payload(data.get('task_id'), data.get('lease'), data.get('agent'))}
+                    if store.browser.consume_capture_flag():
+                        result['capture_now'] = True
                 elif path == '/api/browser/report':
                     result = store.browser.report(data.get('task_id'), data.get('lease'), data.get('agent'),
-                        message=data.get('message'), image=data.get('image'), error=data.get('error'), page_url=data.get('page_url'), text=data.get('text'))
+                        message=data.get('message'), image=data.get('image'), error=data.get('error'),
+                        page_url=data.get('page_url'), text=data.get('text'), screenshot=data.get('screenshot'))
+                elif path == '/api/browser/screenshot':
+                    result = store.browser.save_screenshot(
+                        data.get('agent'), data.get('screenshot'),
+                        page_url=data.get('page_url'), title=data.get('title'), error=data.get('error'))
+                elif path == '/api/browser/capture':
+                    snap = store.browser.request_live_capture(data.get('timeout', 12))
+                    result = {
+                        'ok': True,
+                        'page_url': snap['page_url'],
+                        'title': snap['title'],
+                        'captured_at': snap['captured_at'],
+                        'screenshot': base64.b64encode(snap['bytes']).decode('ascii'),
+                    }
                 elif path == '/api/cancel-browser' or path == '/api/cancel':
                     result = {'cancelled': store.cancel(pid)}
                 elif path == '/api/settings':
