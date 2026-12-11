@@ -226,3 +226,108 @@ test('getGeneratedImages accepts model turn image with accompanying text, outer 
   assert.equal(found.length, 1);
   assert.equal(found[0], newImgWithTextAndForm);
 });
+
+test('ensureModelSelected switches from exhausted model to Nano Banana 3 via Images drawer without clicking action icons', async () => {
+  const modelSnippet = source.slice(
+    source.indexOf('  const IMAGE_MODEL_SLUG_RE ='),
+    source.indexOf('  function findFileInput(')
+  );
+  let activeSlug = 'gemini-nano-banana-2.1';
+  let drawerOpen = false;
+  let imagesFilterClicked = 0;
+  let starIconClicked = 0;
+  let cardSelected = 0;
+
+  const runSettingsCard = {
+    get innerText() { return `Nano Banana\n${activeSlug}\nHigh-quality image generation`; },
+    getAttribute: () => null,
+    click() { drawerOpen = true; }
+  };
+  const runSettingsRoot = {
+    get innerText() { return runSettingsCard.innerText; },
+    contains: el => el === runSettingsCard
+  };
+
+  const starBtn = {
+    innerText: 'star',
+    textContent: 'star',
+    getAttribute: k => (k === 'aria-label' ? 'Star favorite model' : null),
+    click() { starIconClicked++; }
+  };
+  const imagesChip = {
+    innerText: 'Images',
+    textContent: 'Images',
+    getAttribute: () => 'false',
+    classList: { contains: () => false },
+    cloneNode() { return { querySelectorAll: () => [], textContent: 'Images' }; },
+    click() { imagesFilterClicked++; }
+  };
+  const banana3SlugNode = {
+    innerText: 'gemini-nano-banana-3',
+    textContent: 'gemini-nano-banana-3',
+    getAttribute: () => null,
+    closest: sel => (sel.includes('model-card') ? banana3Card : null),
+    parentElement: null,
+    click() { activeSlug = 'gemini-nano-banana-3'; drawerOpen = false; cardSelected++; }
+  };
+  const banana3Card = {
+    innerText: 'Nano Banana 3 New\ngemini-nano-banana-3',
+    textContent: 'Nano Banana 3 New\ngemini-nano-banana-3',
+    getAttribute: () => null,
+    scrollIntoView() {},
+    click() { activeSlug = 'gemini-nano-banana-3'; drawerOpen = false; cardSelected++; }
+  };
+  banana3SlugNode.parentElement = banana3Card;
+
+  const searchInput = {
+    placeholder: 'Search for a model or agent',
+    value: '',
+    focus() {},
+    dispatchEvent() {},
+    closest: () => drawerEl
+  };
+  const drawerEl = {
+    innerText: 'Model selection\nNano Banana 3\ngemini-nano-banana-3\nNano Banana 2.1\ngemini-nano-banana-2.1',
+    contains: el => [searchInput, imagesChip, starBtn, banana3Card, banana3SlugNode].includes(el)
+  };
+
+  const ctx = {
+    URLSearchParams,
+    task: { model: 'gemini-nano-banana-3', exhausted_models: ['gemini-nano-banana-2.1'] },
+    location: { search: '' },
+    document: { body: {}, dispatchEvent() {} },
+    Date: { now: () => 1000 },
+    sleep: async () => {},
+    visible: () => true,
+    showStatus() {},
+    buttons: () => [],
+    label: el => el.innerText || '',
+    cleanButtonText: el => el.innerText || '',
+    closestDeep: (el, sel) => el?.closest ? el.closest(sel) : null,
+    querySelectorAllDeep: (sel, root) => {
+      if (sel.includes('Search for a model')) return drawerOpen ? [searchInput] : [];
+      if (root === runSettingsRoot) return [runSettingsCard];
+      if (root === drawerEl) {
+        if (sel.includes('mat-chip')) return [imagesChip];
+        if (sel === '*') return [starBtn, banana3Card, banana3SlugNode];
+        return [];
+      }
+      if (sel.includes('ms-run-settings')) return drawerOpen ? [runSettingsRoot, drawerEl] : [runSettingsRoot];
+      return [];
+    }
+  };
+
+  vm.createContext(ctx);
+  const api = vm.runInContext(modelSnippet + '\n({ ensureModelSelected, getCurrentModelId })', ctx);
+  const chosen = await api.ensureModelSelected();
+  assert.equal(chosen, 'gemini-nano-banana-3');
+  assert.equal(api.getCurrentModelId(), 'gemini-nano-banana-3');
+  assert.equal(imagesFilterClicked, 1);
+  assert.equal(starIconClicked, 0);
+  assert.equal(cardSelected, 1);
+
+  // Calling again when already on gemini-nano-banana-3 does not reopen drawer
+  const chosenAgain = await api.ensureModelSelected();
+  assert.equal(chosenAgain, 'gemini-nano-banana-3');
+  assert.equal(cardSelected, 1);
+});

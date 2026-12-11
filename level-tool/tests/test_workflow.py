@@ -515,6 +515,88 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(res_del['deleted'])
         self.assertFalse(self.store.directory(self.pid).exists())
 
+    def test_aistudio_quota_exceeded_rotates_to_next_image_model_and_persists(self):
+        from browser_bridge import BrowserError
+        from core import parse_quota_reset_seconds, aistudio_url_with_model
+        self.assertEqual(parse_quota_reset_seconds('Quota exceeded (resets in 3 hours, 38 minutes).'), 3 * 3600 + 38 * 60 + 60)
+        self.assertEqual(
+            aistudio_url_with_model('https://aistudio.google.com/u/4/prompts/new_chat', 'gemini-nano-banana-3'),
+            'https://aistudio.google.com/u/4/prompts/new_chat?model=gemini-nano-banana-3',
+        )
+        self.store.save_settings({
+            'mode': 'browser',
+            'browser_email': 'mongnangthoi10@gmail.com',
+            'aistudio_origin_url': 'https://aistudio.google.com/u/4/prompts/new_chat',
+            'aistudio_url': 'https://aistudio.google.com/u/4/prompts/new_chat',
+            'aistudio_fallback_gemini': False,
+            'aistudio_auto_switch_model': True,
+            'aistudio_model': 'gemini-nano-banana-2.1',
+        })
+        self.store.browser.status = lambda: {'connected': True}
+        seen_urls = []
+        seen_bridge_models = []
+        image = png_bytes(artwork('color', (1024, 1024)))
+
+        def fake_gen(*args):
+            seen_urls.append(args[5])
+            seen_bridge_models.append((self.store.browser.preferred_model, list(self.store.browser.exhausted_models)))
+            if self.store.browser.preferred_model == 'gemini-nano-banana-2.1':
+                raise BrowserError(
+                    'AI Studio báo lỗi: Failed to generate content, Quota exceeded: '
+                    'you have reached the daily limit of requests for this model (resets in 3 hours, 40 minutes).'
+                )
+            return image, {'processor': 'aistudio-browser', 'model': self.store.browser.preferred_model}
+
+        with patch.object(self.store.browser, 'generate', side_effect=fake_gen):
+            self.run_stage('origin')
+
+        self.assertEqual(len(seen_urls), 2)
+        self.assertEqual(seen_bridge_models[0], ('gemini-nano-banana-2.1', []))
+        self.assertEqual(seen_bridge_models[1], ('gemini-nano-banana-3', ['gemini-nano-banana-2.1']))
+        self.assertIn('model=gemini-nano-banana-3', seen_urls[1])
+        self.assertEqual(self.store.config['aistudio_model'], 'gemini-nano-banana-3')
+        rec = self.store.version(self.store.load(self.pid), 'origin')
+        self.assertEqual(len(rec['metadata']['aistudio_attempts']), 2)
+        self.assertEqual(rec['metadata']['aistudio_attempts'][0]['switched_to_model'], 'gemini-nano-banana-3')
+        self.assertEqual(rec['metadata']['aistudio_attempts'][1]['model'], 'gemini-nano-banana-3')
+
+        # Next call immediately starts on gemini-nano-banana-3 without hitting 2.1 again
+        seen_bridge_models.clear()
+        with patch.object(self.store.browser, 'generate', side_effect=fake_gen):
+            self.run_stage('origin')
+        self.assertEqual(len(seen_bridge_models), 1)
+        self.assertEqual(seen_bridge_models[0][0], 'gemini-nano-banana-3')
+
+    def test_aistudio_all_image_models_exhausted_reports_full_pool(self):
+        from browser_bridge import BrowserError
+        self.store.save_settings({
+            'mode': 'browser',
+            'browser_email': 'quota_all@gmail.com',
+            'aistudio_origin_url': 'https://aistudio.google.com/u/4/prompts/new_chat',
+            'aistudio_fallback_gemini': False,
+            'aistudio_auto_switch_model': True,
+            'aistudio_image_models': ['gemini-nano-banana-2.1', 'gemini-nano-banana-3', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image'],
+            'aistudio_model': 'gemini-nano-banana-2.1',
+        })
+        self.store.browser.status = lambda: {'connected': True}
+        tried = []
+
+        def all_quota(*args):
+            tried.append(self.store.browser.preferred_model)
+            raise BrowserError('AI Studio báo lỗi: Quota exceeded: you have reached the daily limit of requests for this model.')
+
+        with patch.object(self.store.browser, 'generate', side_effect=all_quota):
+            self.store.run(self.pid, 'origin')
+            job = self.wait()
+        self.assertEqual(job['status'], 'error')
+        self.assertEqual(tried, [
+            'gemini-nano-banana-2.1',
+            'gemini-nano-banana-3',
+            'gemini-3.1-flash-image',
+            'gemini-3.1-flash-lite-image',
+        ])
+        self.assertIn('tất cả các model ảnh', job['message'])
+
 
 class APITests(unittest.TestCase):
     def test_gemini_request_and_skip_thought_image(self):

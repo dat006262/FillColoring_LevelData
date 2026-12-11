@@ -122,3 +122,5 @@ Người dùng có thể chạy riêng bất kỳ bước nào bằng các nút 
    - Kiểm tra xem tab Studio (`http://127.0.0.1:8765`) có đang mở trong cùng trình duyệt Chrome đã cài tiện ích hay không.
 4. **Tự động quét màn hình khi treo / lỗi giao diện (Không nhờ người dùng chụp màn hình)**:
    - Khi bất kỳ bước nào trên AI Studio, Canva hoặc Gemini đứng quá thời gian hoặc báo lỗi bất thường, kích hoạt ngay skill **`screen-scanner`** (`.agent/skills/screen-scanner/SKILL.md`) để tự chụp cửa sổ Chrome ra thư mục `scratch/`, dùng `read_file` quan sát trực tiếp giao diện và tự sửa selector/luồng xử lý.
+5. **Tự động chuyển sang Model tạo ảnh khác khi hết Quota trên AI Studio**:
+   - Khi model hiện tại (ví dụ `gemini-nano-banana-2.1`) chạm hạn mức ngày (`Quota exceeded` / `daily limit`), hệ thống và skill **`aistudio-quota-switcher`** (`.agent/skills/aistudio-quota-switcher/SKILL.md`) tự động đánh dấu model hết quota kèm thời gian reset và chuyển ngay sang model ảnh tiếp theo chưa hết quota (`gemini-nano-banana-3`, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`...) để chạy tiếp liền mạch.

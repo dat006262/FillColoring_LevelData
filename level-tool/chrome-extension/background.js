@@ -208,7 +208,7 @@ async function tick() {
         }
       }
     }
-    const pollRes = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2', 'aistudio-resilient-v3', 'aistudio-resilient-v4', 'gemini-attach-v3', 'screen-scan-v1'] });
+    const pollRes = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2', 'aistudio-resilient-v3', 'aistudio-resilient-v4', 'gemini-attach-v3', 'screen-scan-v1', 'aistudio-quota-switch-v1'] });
     if (pollRes?.capture_now) await captureAndUploadScreenshot();
     const { task } = pollRes;
     if (!task) return;
@@ -382,6 +382,7 @@ async function dispatch(msg, sender) {
     await report(active, {
       error: msg.error,
       page_url: sender.url,
+      ...(msg.active_model ? { active_model: String(msg.active_model).slice(0, 120) } : {}),
       ...(snap?.screenshot ? { screenshot: snap.screenshot } : {})
     }).catch(() => {});
     await chrome.storage.session.remove('active');
@@ -389,8 +390,9 @@ async function dispatch(msg, sender) {
   }
   if (msg.type === 'gemini-result' || msg.type === 'aistudio-result' || msg.type === 'canva-result') {
     try {
+      const modelExtra = msg.active_model ? { active_model: String(msg.active_model).slice(0, 120) } : {};
       if (msg.text !== undefined) {
-        const result = await report(active, { text: msg.text, page_url: sender.url });
+        const result = await report(active, { text: msg.text, page_url: sender.url, ...modelExtra });
         await chrome.storage.session.remove('active');
         return result;
       }
@@ -400,11 +402,11 @@ async function dispatch(msg, sender) {
       }
       if (raw) {
         if (typeof raw !== 'string' || raw.length > 26 * 1024 * 1024) throw new Error('Ảnh kết quả quá lớn.');
-        const result = await report(active, { image: raw, page_url: sender.url });
+        const result = await report(active, { image: raw, page_url: sender.url, ...modelExtra });
         await chrome.storage.session.remove('active');
         return result;
       }
-      const result = await report(active, { message: msg.message || 'Đã xuất file tải xuống thành công', page_url: sender.url });
+      const result = await report(active, { message: msg.message || 'Đã xuất file tải xuống thành công', page_url: sender.url, ...modelExtra });
       await chrome.storage.session.remove('active');
       return result;
     } catch (error) {

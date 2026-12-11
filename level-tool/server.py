@@ -171,7 +171,8 @@ def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
                 elif path == '/api/browser/report':
                     result = store.browser.report(data.get('task_id'), data.get('lease'), data.get('agent'),
                         message=data.get('message'), image=data.get('image'), error=data.get('error'),
-                        page_url=data.get('page_url'), text=data.get('text'), screenshot=data.get('screenshot'))
+                        page_url=data.get('page_url'), text=data.get('text'), screenshot=data.get('screenshot'),
+                        active_model=data.get('active_model'))
                 elif path == '/api/browser/screenshot':
                     result = store.browser.save_screenshot(
                         data.get('agent'), data.get('screenshot'),

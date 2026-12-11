@@ -194,6 +194,223 @@
     throw new Error('Chưa đăng nhập Google trên AI Studio. Hãy đăng nhập tài khoản ' + task.email + ' rồi thử lại.');
   }
 
+  const IMAGE_MODEL_SLUG_RE = /\b(gemini-[a-z0-9][a-z0-9.-]*|imagen-[a-z0-9][a-z0-9.-]*)\b/i;
+  const DEFAULT_IMAGE_MODELS = [
+    'gemini-nano-banana-2.1',
+    'gemini-nano-banana-3',
+    'gemini-3.1-flash-image',
+    'gemini-3.1-flash-lite-image'
+  ];
+  let activeModelId = '';
+
+  function findModelSelectionDrawer() {
+    const searchBoxes = querySelectorAllDeep('input[placeholder*="Search for a model" i], input[aria-label*="Search for a model" i]')
+      .filter(visible);
+    if (searchBoxes.length) {
+      return closestDeep(searchBoxes[0], 'ms-model-selector-panel, ms-model-carousel, [role="dialog"], aside, .model-selection, .side-panel, .drawer')
+        || searchBoxes[0].parentElement?.parentElement || document.body;
+    }
+    const headings = querySelectorAllDeep('h1, h2, h3, h4, [role="heading"], .panel-title, .header-title')
+      .filter(el => visible(el) && /^Model selection$/i.test((el.innerText || el.textContent || '').trim()));
+    if (headings.length) {
+      return closestDeep(headings[0], 'ms-model-selector-panel, [role="dialog"], aside, .model-selection, .side-panel, .drawer')
+        || headings[0].parentElement?.parentElement || document.body;
+    }
+    return null;
+  }
+
+  function getCurrentModelId() {
+    const drawer = findModelSelectionDrawer();
+    const containers = querySelectorAllDeep('ms-model-selector, .model-selector, ms-run-settings, .run-settings, aside')
+      .filter(el => visible(el) && (!drawer || (el !== drawer && !drawer.contains?.(el))));
+    for (const box of containers) {
+      const txt = (box.innerText || box.textContent || '').trim();
+      const m = txt.match(IMAGE_MODEL_SLUG_RE);
+      if (m) return m[1].toLowerCase();
+    }
+    const urlModel = new URLSearchParams((typeof location !== 'undefined' && location.search) || '').get('model') || '';
+    if (IMAGE_MODEL_SLUG_RE.test(urlModel)) return urlModel.trim().toLowerCase();
+    return '';
+  }
+
+  function isActionIconControl(el) {
+    if (!el) return false;
+    const raw = [el.getAttribute?.('aria-label'), el.getAttribute?.('title'), el.textContent].filter(Boolean).join(' ').toLowerCase();
+    return /\b(?:star|favorite|favourite|bookmark|copy|content_copy|open_in_new|documentation|docs|learn more|compare)\b/.test(raw);
+  }
+
+  async function closeModelSelectionDrawer() {
+    const drawer = findModelSelectionDrawer();
+    if (!drawer) return;
+    const closeBtn = querySelectorAllDeep('button, [role="button"]', drawer).find(el => {
+      if (!visible(el)) return false;
+      const aria = (el.getAttribute?.('aria-label') || el.getAttribute?.('title') || '').toLowerCase();
+      const clean = cleanButtonText(el).toLowerCase();
+      return /^(?:close|đóng|×|✕|x)$/i.test(clean) || /\b(?:close|đóng)\b/.test(aria);
+    });
+    if (closeBtn) {
+      try { closeBtn.click(); } catch (_) {}
+      await sleep(300);
+    }
+    if (findModelSelectionDrawer()) {
+      try {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      } catch (_) {}
+      await sleep(250);
+    }
+  }
+
+  async function ensureModelSelected() {
+    const urlModel = new URLSearchParams((typeof location !== 'undefined' && location.search) || '').get('model') || '';
+    const requested = String(task?.model || urlModel || '').trim().toLowerCase();
+    const exhausted = new Set((task?.exhausted_models || []).map(m => String(m || '').trim().toLowerCase()).filter(Boolean));
+    const current = getCurrentModelId();
+    if (current) activeModelId = current;
+
+    const needsSwitch = (requested && current !== requested) || (current && exhausted.has(current));
+    if (!needsSwitch) {
+      if (findModelSelectionDrawer()) await closeModelSelectionDrawer();
+      activeModelId = getCurrentModelId() || requested || activeModelId;
+      return activeModelId;
+    }
+
+    const desiredCandidates = [];
+    if (requested && !exhausted.has(requested)) desiredCandidates.push(requested);
+    for (const m of DEFAULT_IMAGE_MODELS) {
+      if (!exhausted.has(m) && !desiredCandidates.includes(m)) desiredCandidates.push(m);
+    }
+    const target = desiredCandidates[0] || requested;
+    if (!target) return activeModelId;
+
+    showStatus(`Đang chọn model AI Studio (${target})…`);
+
+    if (!findModelSelectionDrawer()) {
+      const findSelectorTrigger = () => {
+        const roots = querySelectorAllDeep('ms-model-selector, ms-run-settings, .run-settings, aside').filter(visible);
+        for (const r of roots) {
+          const clickables = [
+            ...querySelectorAllDeep('button, [role="button"], .model-selector-card, ms-model-selector-card, [tabindex="0"]', r),
+            r
+          ].filter(el => visible(el) && !isActionIconControl(el));
+          const hit = clickables.find(el => {
+            const t = (el.innerText || el.textContent || '').trim();
+            return t.length > 0 && t.length < 400 && (IMAGE_MODEL_SLUG_RE.test(t) || /nano banana|flash image|imagen/i.test(t));
+          });
+          if (hit) return hit;
+        }
+        return null;
+      };
+
+      let trigger = findSelectorTrigger();
+      if (!trigger) {
+        const runSettingsToggle = buttons().find(el => /run settings|cài đặt chạy|tune/i.test(label(el)));
+        if (runSettingsToggle) {
+          try { runSettingsToggle.click(); } catch (_) {}
+          await sleep(600);
+          trigger = findSelectorTrigger();
+        }
+      }
+      if (trigger) {
+        try { trigger.click(); } catch (_) {}
+        await sleep(600);
+      }
+    }
+
+    const drawer = findModelSelectionDrawer();
+    if (!drawer) {
+      activeModelId = getCurrentModelId() || target;
+      return activeModelId;
+    }
+
+    const imagesChip = querySelectorAllDeep('button, [role="tab"], [role="button"], mat-chip, mat-chip-option, .chip', drawer)
+      .find(el => visible(el) && /^(?:Images|Hình ảnh)$/i.test(cleanButtonText(el)));
+    if (imagesChip) {
+      const pressed = imagesChip.getAttribute?.('aria-selected') === 'true'
+        || imagesChip.getAttribute?.('aria-pressed') === 'true'
+        || imagesChip.classList?.contains?.('selected');
+      if (!pressed) {
+        try { imagesChip.click(); } catch (_) {}
+        await sleep(450);
+      }
+    }
+
+    const findCardForSlug = slug => {
+      const allNodes = querySelectorAllDeep('*', drawer).filter(el => visible(el) && !isActionIconControl(el));
+      const exactLeaf = allNodes.find(el => (el.innerText || el.textContent || '').trim().toLowerCase() === slug);
+      const node = exactLeaf || allNodes.find(el => {
+        const t = (el.innerText || el.textContent || '').trim().toLowerCase();
+        return t.length <= 260 && t.split(/\s+/).includes(slug);
+      });
+      if (!node) return null;
+      const card = closestDeep(node, 'ms-model-card, .model-card, [role="option"], [role="listitem"], mat-card, button, [role="button"], [tabindex="0"]');
+      if (card && card !== drawer && !isActionIconControl(card) && (!drawer.contains || drawer.contains(card))) {
+        return { card, node };
+      }
+      return { card: node, node };
+    };
+
+    let match = null;
+    let chosenSlug = target;
+    for (const cand of desiredCandidates) {
+      match = findCardForSlug(cand);
+      if (match) { chosenSlug = cand; break; }
+    }
+
+    if (!match) {
+      const searchInput = querySelectorAllDeep('input[placeholder*="Search for a model" i], input[aria-label*="Search for a model" i], input[type="search"]', drawer)
+        .find(visible);
+      if (searchInput) {
+        for (const cand of desiredCandidates) {
+          try {
+            searchInput.focus();
+            searchInput.value = cand;
+            searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+            searchInput.dispatchEvent(new Event('change', { bubbles: true }));
+          } catch (_) {}
+          await sleep(500);
+          match = findCardForSlug(cand);
+          if (match) { chosenSlug = cand; break; }
+        }
+      }
+    }
+
+    if (!match) {
+      const drawerText = (drawer.innerText || drawer.textContent || '');
+      const discovered = [...drawerText.matchAll(/\b(gemini-[a-z0-9][a-z0-9.-]*|imagen-[a-z0-9][a-z0-9.-]*)\b/gi)]
+        .map(m => m[1].toLowerCase());
+      for (const slug of discovered) {
+        if (!exhausted.has(slug) && /banana|image|imagen/i.test(slug)) {
+          match = findCardForSlug(slug);
+          if (match) { chosenSlug = slug; break; }
+        }
+      }
+    }
+
+    if (match) {
+      try { match.card.scrollIntoView?.({ block: 'center', inline: 'nearest' }); } catch (_) {}
+      await sleep(150);
+      try { match.node.click(); } catch (_) {}
+      if (match.card !== match.node) {
+        await sleep(100);
+        if (findModelSelectionDrawer()) {
+          try { match.card.click(); } catch (_) {}
+        }
+      }
+      const closeDeadline = Date.now() + 3500;
+      while (Date.now() < closeDeadline) {
+        if (!findModelSelectionDrawer() || getCurrentModelId() === chosenSlug) break;
+        await sleep(250);
+      }
+    }
+
+    if (findModelSelectionDrawer()) {
+      await closeModelSelectionDrawer();
+    }
+    activeModelId = getCurrentModelId() || chosenSlug;
+    showStatus(`Đã chọn model ${activeModelId}.`);
+    return activeModelId;
+  }
+
   function findFileInput(root = document) {
     const inputs = querySelectorAllDeep('input[type="file"]', root);
     return inputs.find(visible) || inputs[0] || null;
@@ -527,6 +744,9 @@
       throw new Error('Đã mở lại AI Studio và chờ thêm 75 giây nhưng vẫn chưa thấy ô nhập. Kiểm tra đăng nhập trong tab AI Studio.');
     }
 
+    await ensureModelSelected();
+    check();
+
     if (task.stage !== 'origin' && task.image) {
       showStatus('Đang tải ảnh vào AI Studio…');
       await attach();
@@ -750,10 +970,11 @@
       } catch (_) {}
     }
 
+    const reportedModel = activeModelId || getCurrentModelId() || '';
     if (imageBase64) {
-      await message('aistudio-result', { image: imageBase64 });
+      await message('aistudio-result', { image: imageBase64, active_model: reportedModel });
     } else {
-      await message('aistudio-result', { url });
+      await message('aistudio-result', { url, active_model: reportedModel });
     }
 
     showStatus('Đã lưu ảnh vào Studio. Quay lại công cụ để duyệt kết quả.');
@@ -771,7 +992,8 @@
       await run();
     } catch (error) {
       showStatus(error.message);
-      if (!cancelled) await message('aistudio-error', { error: error.message }).catch(() => {});
+      const reportedModel = activeModelId || getCurrentModelId() || '';
+      if (!cancelled) await message('aistudio-error', { error: error.message, active_model: reportedModel }).catch(() => {});
     } finally {
       if (heartbeat) clearInterval(heartbeat);
     }

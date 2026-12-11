@@ -60,6 +60,13 @@ class BrowserBridge:
         self.capture_wanted = False
         self.capture_event = threading.Event()
         self.last_screenshot = None
+        self.preferred_model = ''
+        self.exhausted_models = []
+
+    def set_aistudio_model_context(self, model='', exhausted_models=None):
+        with self.lock:
+            self.preferred_model = str(model or '').strip()[:120]
+            self.exhausted_models = [str(m).strip()[:120] for m in (exhausted_models or []) if str(m).strip()][:20]
 
     def consume_capture_flag(self):
         with self.lock:
@@ -132,11 +139,13 @@ class BrowserBridge:
                     return copy.deepcopy(request['payload'])
             return None
 
-    def report(self, task_id, lease, agent, message=None, image=None, error=None, page_url=None, text=None, screenshot=None):
+    def report(self, task_id, lease, agent, message=None, image=None, error=None, page_url=None, text=None, screenshot=None, active_model=None):
         with self.lock:
             request = self.requests.get(task_id)
             if not request or request['payload']['lease'] != lease or request['agent'] != agent:
                 raise BrowserError('Tác vụ trình duyệt không còn hợp lệ.')
+            if isinstance(active_model, str) and active_model.strip():
+                request['active_model'] = active_model.strip()[:120]
             if screenshot:
                 try:
                     self.save_screenshot(agent, screenshot, page_url=page_url, error=error)
@@ -204,14 +213,20 @@ class BrowserBridge:
             url = checked
         with self.lock:
             task_id = secrets.token_hex(12)
+            checked_url = gemini_url(url)
+            is_aistudio = urlparse(checked_url).netloc == 'aistudio.google.com'
+            payload_model = self.preferred_model if is_aistudio else ''
+            payload_exhausted = list(self.exhausted_models) if is_aistudio else []
             request = {'payload': {'id': task_id, 'lease': secrets.token_urlsafe(24),
                                   'project_id': project_id, 'stage': stage,
                                   'filename': f'{name}_{stage}_input.png', 'prompt': prompt,
                                   'image': base64.b64encode(png).decode() if png else '',
-                                  'url': gemini_url(url), 'email': email},
+                                  'url': checked_url, 'email': email,
+                                  'model': payload_model,
+                                  'exhausted_models': payload_exhausted},
                        'event': threading.Event(), 'claimed': False, 'agent': None,
                        'message': 'Đang chờ Chrome nhận ảnh…', 'result': None, 'error': None,
-                       'page_url': None}
+                       'page_url': None, 'active_model': payload_model}
             self.requests[task_id] = request
         # Canva finishes within 5 minutes; AI Studio may retry once after its 12-minute image timeout.
         if 'canva.com' in url:
@@ -262,8 +277,11 @@ class BrowserBridge:
                 processor = 'aistudio-browser'
             else:
                 processor = 'gemini-browser'
-            return request['result'], {'processor': processor, 'page_url': request['page_url'],
-                                       'account': email, 'api_used': False}
+            meta = {'processor': processor, 'page_url': request['page_url'],
+                    'account': email, 'api_used': False}
+            if request.get('active_model'):
+                meta['model'] = request['active_model']
+            return request['result'], meta
         finally:
             with self.lock:
                 request['event'].set()

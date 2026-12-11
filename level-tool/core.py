@@ -12,6 +12,7 @@ import shutil
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -37,6 +38,13 @@ AISTUDIO_COLOR_PROMPT = 'tô màu tranh sau'
 CANVA_URL = 'https://www.canva.com/design/DAHa8kUkuLo/NKq0irljjr17Cx37SmYEQw/edit'
 GLOBAL_OUTPUT_DIR = Path(__file__).resolve().parent.parent / 'output'
 AISTUDIO_RETRY_DELAY_SECONDS = 60
+AISTUDIO_QUOTA_COOLDOWN_SECONDS = 7200
+AISTUDIO_IMAGE_MODELS = (
+    'gemini-nano-banana-2.1',
+    'gemini-nano-banana-3',
+    'gemini-3.1-flash-image',
+    'gemini-3.1-flash-lite-image',
+)
 AISTUDIO_MODEL_UNAVAILABLE = re.compile(
     r"model (?:isn't|is not|isn’t) available"
     r"|service (?:is )?(?:currently |temporarily )?unavailable"
@@ -44,6 +52,46 @@ AISTUDIO_MODEL_UNAVAILABLE = re.compile(
     r"|temporarily unavailable",
     re.IGNORECASE,
 )
+AISTUDIO_QUOTA_EXCEEDED = re.compile(
+    r"quota exceeded"
+    r"|daily limit"
+    r"|limit of requests for this model"
+    r"|select a different model"
+    r"|switch to another model"
+    r"|you(?:'ve| have) reached (?:your |the )?(?:daily |rate )?limit"
+    r"|resource has been exhausted"
+    r"|đã đạt (?:đến )?giới hạn",
+    re.IGNORECASE,
+)
+
+
+def parse_quota_reset_seconds(error_text, default_seconds=AISTUDIO_QUOTA_COOLDOWN_SECONDS):
+    text = str(error_text or '')
+    match = re.search(
+        r"resets?\s+in\s+(?:(\d+)\s*hours?)?(?:[,\s]*(?:and\s*)?(\d+)\s*minutes?)?",
+        text,
+        re.IGNORECASE,
+    )
+    if match and (match.group(1) or match.group(2)):
+        hours = int(match.group(1) or 0)
+        minutes = int(match.group(2) or 0)
+        total = hours * 3600 + minutes * 60
+        if total > 0:
+            return max(300, min(86400, total + 60))
+    return default_seconds
+
+
+def aistudio_url_with_model(target_url, model_id):
+    raw = str(target_url or '').strip()
+    model_clean = str(model_id or '').strip()
+    if not raw or not model_clean:
+        return raw
+    parts = urllib.parse.urlsplit(raw)
+    if parts.netloc != 'aistudio.google.com' or '/prompts/new_chat' not in parts.path:
+        return raw
+    query_pairs = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if k != 'model']
+    query_pairs.append(('model', model_clean))
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query_pairs), parts.fragment))
 
 SUFFIX = {
     'origin': 'colored_origin',
@@ -224,7 +272,11 @@ class Store:
         self.client = client or Gemini()
         self.browser = BrowserBridge()
         self.jobs = {}
-        self.config = {'model': DEFAULT_MODEL, 'origin_prompt': ORIGIN_PROMPT,
+        self.config = {'model': DEFAULT_MODEL, 'aistudio_model': DEFAULT_MODEL,
+                       'aistudio_auto_switch_model': True,
+                       'aistudio_image_models': list(AISTUDIO_IMAGE_MODELS),
+                       'aistudio_exhausted_models': {},
+                       'origin_prompt': ORIGIN_PROMPT,
                        'patch_prompt': PATCH_PROMPT, 'color_prompt': COLOR_PROMPT,
                        'aistudio_color_prompt': AISTUDIO_COLOR_PROMPT,
                        'aistudio_origin_url': 'https://aistudio.google.com/u/2/prompts/new_chat',
@@ -279,6 +331,31 @@ class Store:
                     candidate['aistudio_url'] = ''
             if 'aistudio_fallback_gemini' in data:
                 candidate['aistudio_fallback_gemini'] = bool(data['aistudio_fallback_gemini'])
+            if 'aistudio_auto_switch_model' in data:
+                candidate['aistudio_auto_switch_model'] = bool(data['aistudio_auto_switch_model'])
+            if 'aistudio_model' in data:
+                m_val = str(data['aistudio_model']).strip()
+                if not m_val or len(m_val) > 120:
+                    raise WorkflowError('Tên model AI Studio không hợp lệ.')
+                candidate['aistudio_model'] = m_val
+            if 'aistudio_image_models' in data:
+                if not isinstance(data['aistudio_image_models'], list):
+                    raise WorkflowError('Danh sách model ảnh AI Studio không hợp lệ.')
+                cleaned_models = [str(m).strip() for m in data['aistudio_image_models'] if str(m).strip() and len(str(m).strip()) <= 120]
+                if not cleaned_models:
+                    raise WorkflowError('Danh sách model ảnh AI Studio không được rỗng.')
+                candidate['aistudio_image_models'] = list(dict.fromkeys(cleaned_models))
+            if 'aistudio_exhausted_models' in data:
+                if not isinstance(data['aistudio_exhausted_models'], dict):
+                    raise WorkflowError('Bảng trạng thái quota model không hợp lệ.')
+                cleaned_ex = {}
+                for k, v in data['aistudio_exhausted_models'].items():
+                    if isinstance(k, str) and k.strip():
+                        try:
+                            cleaned_ex[k.strip()[:200]] = float(v)
+                        except (TypeError, ValueError):
+                            continue
+                candidate['aistudio_exhausted_models'] = cleaned_ex
             if 'canva_url' in data:
                 val = str(data['canva_url']).strip()
                 if val:
@@ -515,6 +592,48 @@ class Store:
             thread.start()
             return dict(self.jobs[pid])
 
+    def _aistudio_account_key(self, config, target_url=''):
+        email = str(config.get('browser_email') or '').strip().lower()
+        if email:
+            return email
+        match = re.search(r'/u/(\d+)/', str(target_url or ''))
+        if match:
+            return f'u/{match.group(1)}'
+        return 'default'
+
+    def _get_aistudio_model_pool(self, config, target_url=''):
+        with self.lock:
+            now_ts = time.time()
+            raw_ex = dict(self.config.get('aistudio_exhausted_models') or {})
+            cleaned_ex = {k: float(v) for k, v in raw_ex.items() if isinstance(v, (int, float)) and float(v) > now_ts}
+            if len(cleaned_ex) != len(raw_ex):
+                self.config['aistudio_exhausted_models'] = cleaned_ex
+            acc = self._aistudio_account_key(config, target_url)
+            exhausted_for_acc = [
+                k.split(':', 1)[1]
+                for k in cleaned_ex
+                if ':' in k and k.split(':', 1)[0] == acc
+            ]
+            preferred = str(self.config.get('aistudio_model') or config.get('aistudio_model') or config.get('model') or DEFAULT_MODEL).strip()
+            configured_list = self.config.get('aistudio_image_models') or config.get('aistudio_image_models') or list(AISTUDIO_IMAGE_MODELS)
+            pool = list(dict.fromkeys([preferred, *configured_list, *AISTUDIO_IMAGE_MODELS]))
+            available = [m for m in pool if m not in exhausted_for_acc]
+            return pool, available, exhausted_for_acc
+
+    def _mark_aistudio_model_exhausted(self, config, target_url, model_id, error_text):
+        with self.lock:
+            acc = self._aistudio_account_key(config, target_url)
+            cooldown = parse_quota_reset_seconds(error_text)
+            raw_ex = dict(self.config.get('aistudio_exhausted_models') or {})
+            raw_ex[f'{acc}:{model_id}'] = round(time.time() + cooldown, 1)
+            self.config['aistudio_exhausted_models'] = raw_ex
+            _, available, exhausted_for_acc = self._get_aistudio_model_pool(config, target_url)
+            next_model = available[0] if available else None
+            if next_model:
+                self.config['aistudio_model'] = next_model
+            atomic_json(self.root / 'settings.json', self.config)
+            return next_model, exhausted_for_acc
+
     def _wait_aistudio_retry(self, pid):
         deadline = time.monotonic() + AISTUDIO_RETRY_DELAY_SECONDS
         while True:
@@ -615,27 +734,102 @@ class Store:
                         is_aistudio_target = 'aistudio.google.com' in str(target_url or '')
                         ai_attempts = []
                         try:
-                            for attempt in range(2):
-                                started = time.monotonic()
-                                record = {'attempt': attempt + 1, 'started_at': now()}
-                                try:
-                                    raw, metadata = self.browser.generate(
-                                        pid, stage, project['name'], prompt, in_bytes,
-                                        target_url, config['browser_email'], progress)
-                                    record['status'] = 'success'
-                                    break
-                                except BrowserError as exc:
-                                    record.update(status='error', error=str(exc)[:1000])
-                                    if not (is_aistudio_target and stage in ('origin', 'color')
-                                            and attempt == 0 and AISTUDIO_MODEL_UNAVAILABLE.search(str(exc))):
-                                        raise
-                                finally:
-                                    record['duration_seconds'] = round(time.monotonic() - started, 3)
-                                    if is_aistudio_target:
-                                        ai_attempts.append(record)
-                                        with self.lock:
-                                            self.jobs[pid]['aistudio_attempts'] = copy.deepcopy(ai_attempts)
-                                self._wait_aistudio_retry(pid)
+                            if is_aistudio_target and stage in ('origin', 'color'):
+                                auto_switch = bool(config.get('aistudio_auto_switch_model', True))
+                                pool, available_models, exhausted_models = self._get_aistudio_model_pool(config, target_url)
+                                current_model = available_models[0] if available_models else (
+                                    str(self.config.get('aistudio_model') or config.get('aistudio_model') or DEFAULT_MODEL).strip()
+                                )
+                                tried_models = []
+                                stage_succeeded = False
+                                max_model_hops = max(1, len(pool)) if auto_switch else 1
+                                for _hop in range(max_model_hops):
+                                    tried_models.append(current_model)
+                                    switched_away = False
+                                    for attempt in range(2):
+                                        started = time.monotonic()
+                                        record = {
+                                            'attempt': len(ai_attempts) + 1,
+                                            'model': current_model,
+                                            'started_at': now(),
+                                        }
+                                        use_model_query = (current_model != DEFAULT_MODEL) or bool(exhausted_models)
+                                        run_url = aistudio_url_with_model(target_url, current_model) if use_model_query else target_url
+                                        if hasattr(self.browser, 'set_aistudio_model_context'):
+                                            self.browser.set_aistudio_model_context(current_model, exhausted_models)
+                                        try:
+                                            raw, metadata = self.browser.generate(
+                                                pid, stage, project['name'], prompt, in_bytes,
+                                                run_url, config['browser_email'], progress)
+                                            record['status'] = 'success'
+                                            if isinstance(metadata, dict) and metadata.get('model'):
+                                                record['model'] = metadata['model']
+                                            stage_succeeded = True
+                                            break
+                                        except BrowserError as exc:
+                                            err_str = str(exc)
+                                            record.update(status='error', error=err_str[:1000])
+                                            with self.lock:
+                                                job_cancelled = bool(self.jobs.get(pid, {}).get('cancelled'))
+                                            if job_cancelled or ('Đã hủy' in err_str) or ('Đã dừng' in err_str):
+                                                raise
+                                            if auto_switch and AISTUDIO_QUOTA_EXCEEDED.search(err_str):
+                                                next_model, exhausted_models = self._mark_aistudio_model_exhausted(
+                                                    config, target_url, current_model, err_str)
+                                                _, fresh_avail, exhausted_models = self._get_aistudio_model_pool(config, target_url)
+                                                untried = [m for m in fresh_avail if m not in tried_models]
+                                                if untried:
+                                                    chosen_next = untried[0]
+                                                    with self.lock:
+                                                        self.config['aistudio_model'] = chosen_next
+                                                        atomic_json(self.root / 'settings.json', self.config)
+                                                        self.jobs[pid]['message'] = (
+                                                            f'AI Studio: model {current_model} hết quota. '
+                                                            f'Đang tự chuyển sang model {chosen_next}…'
+                                                        )
+                                                    record['switched_to_model'] = chosen_next
+                                                    current_model = chosen_next
+                                                    config['aistudio_model'] = chosen_next
+                                                    switched_away = True
+                                                    break
+                                                if len(tried_models) > 1:
+                                                    raise BrowserError(
+                                                        f"AI Studio đã hết quota trên tất cả các model ảnh ({', '.join(tried_models)}). "
+                                                        f"Lỗi cuối: {err_str}"
+                                                    ) from None
+                                                raise
+                                            if not (attempt == 0 and AISTUDIO_MODEL_UNAVAILABLE.search(err_str)):
+                                                raise
+                                        finally:
+                                            record['duration_seconds'] = round(time.monotonic() - started, 3)
+                                            ai_attempts.append(record)
+                                            with self.lock:
+                                                self.jobs[pid]['aistudio_attempts'] = copy.deepcopy(ai_attempts)
+                                        self._wait_aistudio_retry(pid)
+                                    if stage_succeeded or not switched_away:
+                                        break
+                            else:
+                                for attempt in range(2):
+                                    started = time.monotonic()
+                                    record = {'attempt': attempt + 1, 'started_at': now()}
+                                    try:
+                                        raw, metadata = self.browser.generate(
+                                            pid, stage, project['name'], prompt, in_bytes,
+                                            target_url, config['browser_email'], progress)
+                                        record['status'] = 'success'
+                                        break
+                                    except BrowserError as exc:
+                                        record.update(status='error', error=str(exc)[:1000])
+                                        if not (is_aistudio_target and stage in ('origin', 'color')
+                                                and attempt == 0 and AISTUDIO_MODEL_UNAVAILABLE.search(str(exc))):
+                                            raise
+                                    finally:
+                                        record['duration_seconds'] = round(time.monotonic() - started, 3)
+                                        if is_aistudio_target:
+                                            ai_attempts.append(record)
+                                            with self.lock:
+                                                self.jobs[pid]['aistudio_attempts'] = copy.deepcopy(ai_attempts)
+                                    self._wait_aistudio_retry(pid)
                         except BrowserError as ai_err:
                             err_text = str(ai_err)
                             with self.lock:
@@ -708,8 +902,10 @@ class Store:
         except Exception as exc:
             message = str(exc) if isinstance(exc, (WorkflowError, BrowserError)) else 'Xử lý thất bại. Kiểm tra file đầu vào và quyền ghi thư mục dữ liệu.'
             with self.lock:
-                self.jobs[pid].update(status='error', message=message, finished_at=now())
-                atomic_json(self.directory(pid) / 'last-error.json', self.jobs[pid])
+                finished = now()
+                err_snapshot = {**self.jobs[pid], 'status': 'error', 'message': message, 'finished_at': finished}
+                atomic_json(self.directory(pid) / 'last-error.json', err_snapshot)
+                self.jobs[pid].update(status='error', message=message, finished_at=finished)
 
     def export(self, pid, allow_running=False):
         with self.lock:
