@@ -7,6 +7,9 @@ description: Quy trình tự động tạo bộ level tô màu 5 bước (Google
 
 Quy trình chuẩn hóa 5 bước tạo dữ liệu level tô màu hoàn chỉnh cho game/ứng dụng, kết hợp **Google AI Studio**, **Canva**, và **Gemini** thông qua **FillColoring Studio** và **FillColoring Browser Bridge (Chrome Extension)**.
 
+> **Tự động hóa trọn gói bằng CLI (Tạo tranh đơn lẻ / hàng loạt + Biên dịch `.bytes` + Gắn `Library` + Deploy Firebase Hosting):**
+> Khi cần agent tự động chạy tạo tranh hoàn chỉnh, dọn/thêm chủ đề vào `Library` (bảo vệ `animal_2_bytes`) hoặc deploy lên Hosting, hãy kích hoạt và dùng trực tiếp skill **[fillcoloring-painting-creator](../fillcoloring-painting-creator/SKILL.md)** (`scripts/create_paintings.py`).
+
 ---
 
 ## 1. Tổng quan 5 bước xử lý

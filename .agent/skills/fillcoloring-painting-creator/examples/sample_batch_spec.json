@@ -1,0 +1,17 @@
+[
+  {
+    "tag": "rose",
+    "slug": "rose",
+    "prompts": [
+      "A single blooming red rose in a crystal vase by a sunny cottage window with soft curtains. Square 1024x1024, clean bold closed black outlines, bright vivid flat colors, cel shading, large clear coloring regions, no text.",
+      "A rustic woven picnic basket filled with pastel pink, coral, and yellow roses on a garden bench. Square 1024x1024, clean bold closed black outlines, bright vivid flat colors, cel shading, large clear coloring regions, no text."
+    ]
+  },
+  {
+    "tag": "Food",
+    "slug": "food",
+    "prompts": [
+      "A cheerful stack of fluffy pancakes topped with melting butter, strawberries, blueberries, and maple syrup on a ceramic plate. Square 1024x1024, clean bold closed black outlines, bright vivid flat colors, cel shading, large clear coloring regions, no text."
+    ]
+  }
+]
