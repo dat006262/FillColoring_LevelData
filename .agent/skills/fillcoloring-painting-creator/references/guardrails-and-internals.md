@@ -10,7 +10,7 @@ Luôn giữ đúng chữ hoa/thường để khớp bản dịch đa ngôn ngữ
 
 | Tag chuẩn trong `catalog.json` | Tiền tố `slug` gợi ý | Lưu ý đặc biệt |
 | :--- | :--- | :--- |
-| `animal` | `animal` | **Chứa `animal_2_bytes` (tranh tutorial mặc định ở vị trí `#0` — cấm xóa!)** |
+| `animal` | `animal` | Viết thường (`animal_2_bytes` đã ngừng làm tutorial và đã xóa khỏi server) |
 | `anime` | `anime` | Viết thường |
 | `Food` | `food` | **Chữ `F` viết hoa** (`Food`) |
 | `mandala` | `mandala` | Viết thường |
@@ -31,7 +31,7 @@ Luôn giữ đúng chữ hoa/thường để khớp bản dịch đa ngôn ngữ
 
 - Khi xóa tranh của một chủ đề khỏi `Library`, chỉ loại bỏ mục đó khỏi mảng `library` (qua `POST /api/catalog/library/save`).
 - Các bức tranh cũ nếu vẫn đang được tham chiếu bởi `Daily` hoặc `Explore` sẽ tự động được `catalog.py -> push_data()` xuất vào `catalog.json` với cờ `"inLibrary": false` để không làm gãy lịch Daily hoặc album Explore.
-- Riêng **`animal_2_bytes`** phải luôn giữ `"inLibrary": true`, `"version": 1`, ở đầu danh sách `library` để khớp với `Assets/Resources/PictureLibrary.asset` và `GameplayRuntimeSettings.Tutorial.cs`.
+- Nếu một bức tranh muốn xóa hoàn toàn khỏi server (`catalog.json` / `versions.json`), cần xóa khỏi cả `Library`, `Daily` và `Explore` trước khi chạy `push_data()`.
 
 ---
 

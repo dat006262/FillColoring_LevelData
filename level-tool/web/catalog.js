@@ -64,19 +64,22 @@
   }
 
   function switchView(mode) {
-    activeView = (mode === 'catalog' || mode === 'creator' || mode === 'theme') ? mode : 'studio';
+    activeView = (mode === 'catalog' || mode === 'creator' || mode === 'theme' || mode === 'daily') ? mode : 'studio';
     localStorage.setItem('studio-view-mode', activeView);
     $('studio-view').hidden = activeView !== 'studio';
     $('catalog-view').hidden = activeView !== 'catalog';
     if ($('creator-view')) $('creator-view').hidden = activeView !== 'creator';
     if ($('theme-view')) $('theme-view').hidden = activeView !== 'theme';
+    if ($('daily-view')) $('daily-view').hidden = activeView !== 'daily';
     $('nav-studio-btn')?.classList.toggle('active', activeView === 'studio');
     $('nav-theme-btn')?.classList.toggle('active', activeView === 'theme');
+    $('nav-daily-btn')?.classList.toggle('active', activeView === 'daily');
     $('nav-creator-btn')?.classList.toggle('active', activeView === 'creator');
     $('nav-catalog-btn')?.classList.toggle('active', activeView === 'catalog');
     if (activeView === 'catalog') loadCatalogState();
     if (activeView === 'creator' && window.loadLevelCreatorState) window.loadLevelCreatorState();
     if (activeView === 'theme' && window.loadThemeBuilderState) window.loadThemeBuilderState();
+    if (activeView === 'daily' && window.loadDailyBuilderState) window.loadDailyBuilderState();
   }
   window.switchStudioView = switchView;
   window.reloadCatalogState = loadCatalogState;
@@ -85,6 +88,12 @@
     localStorage.setItem('catalog-lib-tag', activeLibTag);
     switchView('catalog');
     switchCatalogTab('library');
+  };
+  window.openCatalogForDaily = (year, month) => {
+    dailyFilterYear = Number(year || 0);
+    dailyFilterMonth = Number(month || 0);
+    switchView('catalog');
+    switchCatalogTab('daily');
   };
 
   function switchCatalogTab(tabName) {
@@ -857,7 +866,8 @@
     const bar = el('div', 'cat-box');
     const row1 = el('div', 'cat-toolbar-grid');
     row1.append(
-      btn('Add Daily Picture', 'cat-btn cat-btn-push', async () => {
+      btn('✨ Lịch & Tạo Tranh Daily (AI)', 'cat-btn cat-btn-push', () => switchView('daily')),
+      btn('＋ Add Daily Picture', 'cat-btn cat-btn-neutral', async () => {
         let next = new Date();
         for (const e of entries) {
           if (e.year > 0 && e.month > 0 && e.day > 0) {
@@ -1446,6 +1456,7 @@
   // ---------- Event Wiring ----------
   $('nav-studio-btn')?.addEventListener('click', () => switchView('studio'));
   $('nav-theme-btn')?.addEventListener('click', () => switchView('theme'));
+  $('nav-daily-btn')?.addEventListener('click', () => switchView('daily'));
   $('nav-creator-btn')?.addEventListener('click', () => switchView('creator'));
   $('nav-catalog-btn')?.addEventListener('click', () => switchView('catalog'));
 

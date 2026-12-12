@@ -19,10 +19,11 @@ from browser_bridge import BrowserError
 from catalog import CatalogStore, APP_VERSION
 from level_creator import LevelCreatorManager
 from theme_builder import ThemeBatchManager
+from daily_builder import DailyBatchManager
 
 HERE = Path(__file__).resolve().parent
 SERVER_REVISION = hashlib.sha256(b''.join((HERE / name).read_bytes() for name in
-    ('server.py', 'core.py', 'browser_bridge.py', 'catalog.py', 'level_creator.py', 'theme_builder.py'))).hexdigest()
+    ('server.py', 'core.py', 'browser_bridge.py', 'catalog.py', 'level_creator.py', 'theme_builder.py', 'daily_builder.py'))).hexdigest()
 
 
 def _browse_windows_folder(initial_dir: str = '') -> str:
@@ -44,7 +45,7 @@ def _browse_windows_folder(initial_dir: str = '') -> str:
     return (proc.stdout or '').strip()
 
 
-def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
+def make_server(store, port=0, catalog=None, creator=None, theme_builder=None, daily_builder=None):
     token = secrets.token_urlsafe(32)
     if catalog is None:
         catalog = CatalogStore(store.root, output_dir=store.output_dir, projects_store=store)
@@ -52,6 +53,8 @@ def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
         creator = LevelCreatorManager(store.root, output_dir=store.output_dir, catalog_store=catalog)
     if theme_builder is None:
         theme_builder = ThemeBatchManager(store.root, store=store, catalog_store=catalog, level_creator=creator)
+    if daily_builder is None:
+        daily_builder = DailyBatchManager(store.root, store=store, catalog_store=catalog, level_creator=creator)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -107,6 +110,8 @@ def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
                     return self.send(creator.state())
                 if path == '/api/theme/state':
                     return self.send(theme_builder.state())
+                if path == '/api/daily/state':
+                    return self.send(daily_builder.state())
                 if path.startswith('/api/catalog/asset/'):
                     parts = path.split('/')
                     if len(parts) != 6:
@@ -128,6 +133,7 @@ def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
                         return self.send((store.directory(project['id']) / record['file']).read_bytes(), mime='image/png')
                 files = {'/': 'index.html', '/app.js': 'app.js', '/catalog.js': 'catalog.js',
                          '/level_creator.js': 'level_creator.js', '/theme_builder.js': 'theme_builder.js',
+                         '/daily_builder.js': 'daily_builder.js',
                          '/style.css': 'style.css', '/browser-help': 'browser-help.html'}
                 if path not in files:
                     return self.send({'error': 'Không tìm thấy.'}, 404)
@@ -332,6 +338,24 @@ def make_server(store, port=0, catalog=None, creator=None, theme_builder=None):
                     result = theme_builder.rebuild_resources(data)
                 elif path == '/api/theme/stop':
                     result = theme_builder.stop()
+                elif path == '/api/daily/draft':
+                    result = daily_builder.save_draft(data)
+                elif path == '/api/daily/start':
+                    result = daily_builder.start_batch(data)
+                elif path == '/api/daily/generate-prompts':
+                    result = daily_builder.generate_prompts_and_start(data)
+                elif path == '/api/daily/retry-failed':
+                    result = daily_builder.retry_failed(data)
+                elif path == '/api/daily/repackage':
+                    result = daily_builder.repackage()
+                elif path == '/api/daily/rebuild-resources':
+                    result = daily_builder.rebuild_resources(data)
+                elif path == '/api/daily/stop':
+                    result = daily_builder.stop()
+                elif path == '/api/daily/assign-day':
+                    result = daily_builder.assign_day(data)
+                elif path == '/api/daily/remove-day':
+                    result = daily_builder.remove_day(data)
                 else:
                     return self.send({'error': 'Không tìm thấy.'}, 404)
                 self.send(result)

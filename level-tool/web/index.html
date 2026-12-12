@@ -1,13 +1,14 @@
 <!doctype html>
-<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="app-token" content="__APP_TOKEN__"><title>FillColoring Studio v1.0.1</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script><script src="/catalog.js" defer></script><script src="/level_creator.js" defer></script><script src="/theme_builder.js" defer></script></head>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="app-token" content="__APP_TOKEN__"><title>FillColoring Studio v1.0.1</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script><script src="/catalog.js" defer></script><script src="/level_creator.js" defer></script><script src="/theme_builder.js" defer></script><script src="/daily_builder.js" defer></script></head>
 <body>
 <aside class="sidebar">
   <div class="brand"><span class="brand-icon">F<span>c</span></span><div>FillColoring<strong>STUDIO <span class="ver-badge">v1.0.1</span></strong></div></div>
-  <div class="mode-switch mode-switch-4" role="tablist" aria-label="Chế độ làm việc">
+  <div class="mode-switch mode-switch-5" role="tablist" aria-label="Chế độ làm việc">
     <button type="button" class="mode-btn active" id="nav-studio-btn">🎨 Level</button>
     <button type="button" class="mode-btn" id="nav-theme-btn">📚 Library</button>
+    <button type="button" class="mode-btn" id="nav-daily-btn">📅 Daily</button>
     <button type="button" class="mode-btn" id="nav-creator-btn">🧩 .bytes</button>
-    <button type="button" class="mode-btn" id="nav-catalog-btn">🗂️ Catalog <span class="nav-count" id="nav-catalog-count">0</span></button>
+    <button type="button" class="mode-btn mode-btn-span" id="nav-catalog-btn">🗂️ Catalog <span class="nav-count" id="nav-catalog-count">0</span></button>
   </div>
   <button class="primary wide" id="new-project">＋ Tạo mới / Nhập ảnh</button>
   <div class="library-label">THƯ VIỆN TRANH <span id="count">0</span></div>
@@ -91,6 +92,9 @@
   </section>
   <section id="theme-view" hidden>
     <div class="cat-shell" id="theme-shell"></div>
+  </section>
+  <section id="daily-view" hidden>
+    <div class="cat-shell" id="daily-shell"></div>
   </section>
 </main>
 <div id="toast" role="status" aria-live="polite" hidden></div>

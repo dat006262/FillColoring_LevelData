@@ -40,8 +40,8 @@ OUTPUT_DIR = WORKSPACE_ROOT / 'output'
 LEVELS_DIR = TOOL_DIR / 'data' / 'generated_levels'
 LC_SETTINGS_PATH = TOOL_DIR / 'data' / 'level_creator_settings.json'
 
-# Mandatory protected tutorial pictures that must NEVER be deleted when pruning Library tags
-PROTECTED_PICTURE_IDS = {'animal_2_bytes'}
+# Protected pictures that must never be deleted when pruning Library tags (empty: animal_2_bytes is no longer used for tutorial)
+PROTECTED_PICTURE_IDS: set[str] = set()
 
 PROMPT_STYLE_SUFFIX = (
     'Square 1024x1024, clean bold closed black outlines, bright vivid flat colors, '

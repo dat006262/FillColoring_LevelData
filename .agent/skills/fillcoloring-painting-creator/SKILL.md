@@ -12,9 +12,8 @@ Skill chuẩn hóa toàn bộ quy trình tự động tạo tranh tô màu hoàn
 
 ## 1. Quy tắc an toàn bắt buộc trước khi chạy
 
-1. **Bảo vệ tuyệt đối tranh Tutorial mặc định (`animal_2_bytes`):**
-   - Trong Unity (`GameplayRuntimeSettings.Tutorial.cs` & `PictureLibrary.asset`), `animal_2_bytes` là tranh hướng dẫn mở đầu tiên khi người chơi mới vào game (`firstTutorialPictureId = "animal_2_bytes"`).
-   - **TUYỆT ĐỐI KHÔNG xóa `animal_2_bytes`** khỏi `Library` khi dọn chủ đề `animal` hay làm mới danh mục. Script [create_paintings.py](./scripts/create_paintings.py) đã tự động khóa bảo vệ `animal_2_bytes`.
+1. **Danh sách tranh bảo vệ (`PROTECTED_PICTURE_IDS`):**
+   - Trước đây `animal_2_bytes` được giữ làm tranh tutorial, hiện đã ngừng dùng làm tutorial và đã xóa khỏi server (`PROTECTED_PICTURE_IDS = set()` trong [create_paintings.py](./scripts/create_paintings.py)). Nếu sau này có tranh cần khóa không cho xóa khi `--prune-tags`, thêm ID vào `PROTECTED_PICTURE_IDS`.
 2. **Đúng chữ hoa/thường của Tag (`tagTranslations`):**
    - Tag trong `Library` phân biệt hoa/thường theo `tagTranslations` của game (ví dụ: **`Food`** viết hoa chữ `F`, trong khi `animal`, `anime`, `mandala`, `manimal`, `meal`, `movie`, `nature`, `vehicle`, `village`, `school`, `trend`, `rose`, `robot` viết thường). Script sẽ tự đối chiếu và chuẩn hóa theo `tagTranslations`.
 3. **Không hỏi người dùng chụp màn hình & tự xoay vòng Model khi hết Quota:**
@@ -82,6 +81,6 @@ Luôn chạy `--dry-run` đầu tiên để xác nhận Studio Server (`127.0.0.
 
 Trước khi báo cáo hoàn thành cho người dùng, luôn kiểm tra đủ 4 tiêu chí từ `/api/catalog/state`:
 1. `missingFileByteIds == []` và `missingColorIds == []` (100% tranh có đủ `.bytes`, `color.jpg`, `thumbnail.jpg`).
-2. `animal_2_bytes` vẫn nằm trong `Library` (`inLibrary: true`, `version: 1`).
+2. Mọi tranh mục tiêu nằm đúng trong `Library` / `Explore` theo cấu hình.
 3. Đã chạy `PUSH` sang `F:\noichuagit\FillColoring\ServerData\Pictures` với `skipped == []`.
 4. Nếu có yêu cầu **Deploy Firebase Hosting**: xác nhận `https://coloruniverse-baa07.web.app/versions.json` khớp `catalogRevision` mới nhất và tải thử `HTTP 200` bộ 3 file (`regions.bytes`, `color.jpg`, `thumbnail.jpg`) của tranh mới.
