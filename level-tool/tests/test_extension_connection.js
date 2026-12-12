@@ -276,3 +276,77 @@ test('aistudio-error automatically captures and attaches visible tab screenshot'
   assert.equal(reports[0].screenshot, 'U0NSRUVOU0hPVA==');
   assert.equal(state.active, undefined);
 });
+
+test('aistudio-result and aistudio-error immediately close the finished AI Studio tab', async () => {
+  const events = [];
+  const { sandbox, state } = worker(async (_url, options) => {
+    const body = JSON.parse(options.body);
+    events.push(body.error ? 'report-error' : 'report-image');
+    return { ok: true, json: async () => ({ accepted: true }) };
+  });
+  state.taskTabs = { '7#https://aistudio.google.com/u/4/prompts/new_chat?model=gemini-nano-banana-3': 7 };
+  sandbox.chrome.tabs = {
+    get: async id => ({ id, windowId: 5, active: true, url: 'https://aistudio.google.com/u/4/prompts/1AbCdEf', title: 'AI Studio' }),
+    captureVisibleTab: async () => {
+      events.push('screenshot');
+      return 'data:image/png;base64,U0NSRUVOU0hPVA==';
+    },
+    remove: async id => { events.push(`remove:${id}`); }
+  };
+
+  // 1. Success path: reports image first, then closes tab 7 and clears taskTabs
+  await sandbox.dispatch({ type: 'aistudio-result', id: 'task', image: 'aGVsbG8=' }, sender);
+  assert.deepEqual(events, ['report-image', 'remove:7']);
+  assert.equal(state.active, undefined);
+  assert.deepEqual(state.taskTabs, {});
+
+  // 2. Error / Quota path: captures screenshot first, reports error, then closes tab 8
+  events.length = 0;
+  state.active = { id: 'task2', lease: 'lease2', tabId: 8 };
+  state.taskTabs = { '8#https://aistudio.google.com/u/4/prompts/new_chat': 8 };
+  await sandbox.dispatch({ type: 'aistudio-error', id: 'task2', error: 'Quota exceeded' }, { ...sender, tab: { id: 8 } });
+  assert.deepEqual(events, ['screenshot', 'report-error', 'remove:8']);
+  assert.equal(state.active, undefined);
+  assert.deepEqual(state.taskTabs, {});
+});
+
+test('openTaskTab closes tracked AI Studio tab even after URL rewrites from new_chat to prompt ID', async () => {
+  const { sandbox, state } = worker();
+  delete state.active;
+  const initialUrl = 'https://aistudio.google.com/u/4/prompts/new_chat?model=gemini-nano-banana-3';
+  const redirectedUrl = 'https://aistudio.google.com/u/4/prompts/1xYzSavedPromptId999';
+  state.taskTabs = { [`41#${initialUrl}`]: 41 };
+  const removed = [];
+  sandbox.chrome.tabs = {
+    get: async id => ({ id, url: redirectedUrl }),
+    remove: async id => removed.push(id),
+    create: async () => ({ id: 42, url: 'about:blank' }),
+    update: async () => {}
+  };
+  await sandbox.openTaskTab({ id: 'next-step', url: 'https://www.canva.com/design/DAHa8kUkuLo/edit' });
+  assert.deepEqual(removed, [41]);
+  assert.equal(state.active.tabId, 42);
+});
+
+test('idle studio-heartbeat sweeps leftover unpinned AI Studio prompt tabs in Studio window only', async () => {
+  const { sandbox, state } = worker(async () => ({ ok: true, json: async () => ({ task: null }) }));
+  delete state.active;
+  const removed = [];
+  sandbox.chrome.tabs = {
+    query: async ({ windowId }) => {
+      assert.equal(windowId, 12);
+      return [
+        { id: 3, url: 'http://127.0.0.1:8765/', pinned: false },
+        { id: 51, url: 'https://aistudio.google.com/u/4/prompts/new_chat?model=gemini-nano-banana-3', pinned: false },
+        { id: 52, url: 'https://aistudio.google.com/u/4/prompts/1LeftoverChatId888', pinned: false },
+        { id: 53, url: 'https://aistudio.google.com/u/4/prompts/1PinnedKeepMe', pinned: true },
+        { id: 54, url: 'https://aistudio.google.com/apikey', pinned: false },
+        { id: 55, url: 'https://www.canva.com/design/DAHa8kUkuLo/edit', pinned: false }
+      ];
+    },
+    remove: async id => removed.push(id)
+  };
+  const studioSender = { id: 'extension', tab: { id: 3, windowId: 12 }, url: 'http://127.0.0.1:8765/' };
+  await sandbox.dispatch({ type: 'studio-heartbeat', token: 'fresh-refreshed-token-1234567890', forceFocus: true }, studioSender);
+  assert.deepEqual(removed, [51, 52]);
+});

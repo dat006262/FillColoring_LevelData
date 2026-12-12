@@ -128,6 +128,15 @@ async function focusTaskTab(tabId) {
   } catch (_) {}
 }
 
+function isAiStudioPromptUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return u.origin === 'https://aistudio.google.com' && /^\/(?:u\/\d+\/)?(?:prompts|app)(?:\/|$)/.test(u.pathname);
+  } catch (_) {
+    return false;
+  }
+}
+
 function matchesTaskTab(value, target) {
   try {
     const candidate = new URL(value);
@@ -135,22 +144,74 @@ function matchesTaskTab(value, target) {
     if (target.origin === 'https://gemini.google.com') {
       return candidate.pathname === target.pathname || candidate.pathname.startsWith(target.pathname + '/');
     }
-    // Keep separate AI Studio prompts and Canva designs in their own tabs.
+    if (target.origin === 'https://aistudio.google.com') {
+      // AI Studio rewrites /u/N/prompts/new_chat?model=... to /u/N/prompts/<chat_id> after Run.
+      return /^\/(?:u\/\d+\/)?(?:prompts|app)(?:\/|$)/.test(candidate.pathname);
+    }
+    // Canva designs keep their exact pathname and search.
     return candidate.pathname === target.pathname && candidate.search === target.search;
   } catch (_) { return false; }
+}
+
+async function untrackAndCloseTab(tabId) {
+  if (!tabId) return;
+  if (typeof chrome.tabs?.remove === 'function') {
+    try { await chrome.tabs.remove(tabId); } catch (_) {}
+  }
+  try {
+    const { taskTabs = {} } = await chrome.storage.session.get('taskTabs');
+    let changed = false;
+    for (const [k, id] of Object.entries(taskTabs)) {
+      if (id === tabId) {
+        delete taskTabs[k];
+        changed = true;
+      }
+    }
+    if (changed) await chrome.storage.session.set({ taskTabs });
+  } catch (_) {}
+}
+
+async function finishActiveTask(active, { closeTab = false } = {}) {
+  await chrome.storage.session.remove('active');
+  if (closeTab && active?.tabId) {
+    await untrackAndCloseTab(active.tabId);
+  }
+}
+
+async function sweepIdleAiStudioTabs(excludeTabId = null) {
+  if (typeof chrome.tabs?.query !== 'function' || typeof chrome.tabs?.remove !== 'function') return;
+  try {
+    const { studioWindowId, active } = await chrome.storage.session.get(['studioWindowId', 'active']);
+    if (!studioWindowId) return;
+    const tabs = await chrome.tabs.query({ windowId: studioWindowId });
+    for (const tab of tabs || []) {
+      if (!tab?.id || tab.pinned) continue;
+      if (excludeTabId && tab.id === excludeTabId) continue;
+      if (active?.tabId && tab.id === active.tabId) continue;
+      const tabUrl = tab.url || tab.pendingUrl || '';
+      if (isAiStudioPromptUrl(tabUrl)) {
+        await chrome.tabs.remove(tab.id).catch(() => {});
+      }
+    }
+  } catch (_) {}
 }
 
 async function openTaskTab(task) {
   const target = new URL(task.url);
   const { taskTabs = {}, active } = await chrome.storage.session.get(['taskTabs', 'active']);
   if (active) throw new Error('A browser task is still active');
+  const remainingTabs = {};
   // Only clean up tracked tool tabs, never unrelated user tabs.
-  for (const [url, tabId] of Object.entries(taskTabs)) {
+  for (const [key, tabId] of Object.entries(taskTabs)) {
+    const trackedUrl = key.replace(/^\d+#/, '');
     try {
       const old = await chrome.tabs.get(tabId);
-      if (matchesTaskTab(old.url, new URL(url))) await chrome.tabs.remove(tabId);
+      if (matchesTaskTab(old.url || old.pendingUrl || '', new URL(trackedUrl))) {
+        await chrome.tabs.remove(tabId);
+      }
     } catch (_) { /* Already closed or no longer accessible. */ }
   }
+  await sweepIdleAiStudioTabs();
   // Create the task tab in the EXACT window where FillColoring Studio is currently open
   // This guarantees tabs (AI Studio, Canva, Gemini) stay on the same Virtual Desktop (e.g. Desktop 2)
   const { studioWindowId } = await chrome.storage.session.get('studioWindowId');
@@ -164,7 +225,7 @@ async function openTaskTab(task) {
   const page = await chrome.tabs.create(createProps);
   const { image, ...metadata } = task;
   await chrome.storage.session.set({
-    taskTabs: { [target.href]: page.id },
+    taskTabs: { ...remainingTabs, [`${page.id}#${target.href}`]: page.id },
     active: { ...metadata, tabId: page.id, started: Date.now() }
   });
   await chrome.tabs.update(page.id, { url: target.href, active: true, highlighted: true });
@@ -208,7 +269,7 @@ async function tick() {
         }
       }
     }
-    const pollRes = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2', 'aistudio-resilient-v3', 'aistudio-resilient-v4', 'gemini-attach-v3', 'screen-scan-v1', 'aistudio-quota-switch-v1'] });
+    const pollRes = await post('poll', { agent, capabilities: ['theme-prompts', 'gemini-image-hosts-v2', 'aistudio-resilient-v3', 'aistudio-resilient-v4', 'gemini-attach-v3', 'screen-scan-v1', 'aistudio-quota-switch-v1', 'aistudio-tab-cleanup-v1'] });
     if (pollRes?.capture_now) await captureAndUploadScreenshot();
     const { task } = pollRes;
     if (!task) return;
@@ -306,6 +367,9 @@ async function dispatch(msg, sender) {
     // Do not overwrite a refreshed token with one from an old Studio tab.
     if (!existing.connection) update.connection = { token: msg.token };
     await chrome.storage.session.set(update);
+    if (!existing.active) {
+      await sweepIdleAiStudioTabs();
+    }
     await tick();
     return { ok: true, forceFocus };
   }
@@ -325,6 +389,7 @@ async function dispatch(msg, sender) {
     if (tabId) await focusTaskTab(tabId);
     return { ok: true };
   }
+  const shouldAutoCloseOnEnd = origin === 'https://aistudio.google.com' || origin === 'https://gemini.google.com';
   if (msg.type === 'gemini-ready' || msg.type === 'aistudio-ready' || msg.type === 'canva-ready') {
     if (active?.tabId) await focusTaskTab(active.tabId);
     const { agent } = await context();
@@ -332,7 +397,7 @@ async function dispatch(msg, sender) {
     if (response.task?.stage === 'theme-prompts' && !msg.capabilities?.includes('theme-prompts')) {
       const error = 'Tab Gemini đang dùng mã tiện ích cũ. Tải lại FillColoring Browser Bridge và mở lại tác vụ.';
       await report(active, { error, page_url: sender.url });
-      await chrome.storage.session.remove('active');
+      await finishActiveTask(active, { closeTab: shouldAutoCloseOnEnd });
       return { error, cancelled: true };
     }
     return response;
@@ -354,7 +419,7 @@ async function dispatch(msg, sender) {
     const page = await chrome.tabs.create(reopenProps);
     await chrome.storage.session.set({
       active: { ...active, tabId: page.id, editorRetry: true },
-      taskTabs: { [active.url]: page.id }
+      taskTabs: { [`${page.id}#${active.url}`]: page.id }
     });
     await chrome.tabs.update(page.id, { url: active.url, active: true, highlighted: true });
     await focusTaskTab(page.id);
@@ -366,12 +431,12 @@ async function dispatch(msg, sender) {
     if (active?.tabId) await focusTaskTab(active.tabId);
     try {
       const result = await report(active, { message: msg.message, page_url: sender.url });
-      if (result.cancelled) await chrome.storage.session.remove('active');
+      if (result.cancelled) await finishActiveTask(active, { closeTab: shouldAutoCloseOnEnd });
       return result;
     } catch (error) {
       // Only a rejected lease ends the task; transport errors can recover.
       if (error.status === 400) {
-        await chrome.storage.session.remove('active');
+        await finishActiveTask(active, { closeTab: shouldAutoCloseOnEnd });
         return { cancelled: true };
       }
       return { reconnecting: true };
@@ -385,7 +450,7 @@ async function dispatch(msg, sender) {
       ...(msg.active_model ? { active_model: String(msg.active_model).slice(0, 120) } : {}),
       ...(snap?.screenshot ? { screenshot: snap.screenshot } : {})
     }).catch(() => {});
-    await chrome.storage.session.remove('active');
+    await finishActiveTask(active, { closeTab: shouldAutoCloseOnEnd });
     return { ok: true };
   }
   if (msg.type === 'gemini-result' || msg.type === 'aistudio-result' || msg.type === 'canva-result') {
@@ -393,7 +458,7 @@ async function dispatch(msg, sender) {
       const modelExtra = msg.active_model ? { active_model: String(msg.active_model).slice(0, 120) } : {};
       if (msg.text !== undefined) {
         const result = await report(active, { text: msg.text, page_url: sender.url, ...modelExtra });
-        await chrome.storage.session.remove('active');
+        await finishActiveTask(active, { closeTab: shouldAutoCloseOnEnd });
         return result;
       }
       let raw = msg.image;
@@ -403,15 +468,15 @@ async function dispatch(msg, sender) {
       if (raw) {
         if (typeof raw !== 'string' || raw.length > 26 * 1024 * 1024) throw new Error('Ảnh kết quả quá lớn.');
         const result = await report(active, { image: raw, page_url: sender.url, ...modelExtra });
-        await chrome.storage.session.remove('active');
+        await finishActiveTask(active, { closeTab: shouldAutoCloseOnEnd });
         return result;
       }
       const result = await report(active, { message: msg.message || 'Đã xuất file tải xuống thành công', page_url: sender.url, ...modelExtra });
-      await chrome.storage.session.remove('active');
+      await finishActiveTask(active, { closeTab: shouldAutoCloseOnEnd });
       return result;
     } catch (error) {
       await report(active, { error: error.message, page_url: sender.url }).catch(() => {});
-      await chrome.storage.session.remove('active');
+      await finishActiveTask(active, { closeTab: shouldAutoCloseOnEnd });
       throw error;
     }
   }
